@@ -500,7 +500,9 @@ router.get("/", verifyToken, async (req, res) => {
     const statuses = String(req.query.status || "").split(",").filter((s) => OtRequest.STATUS.includes(s));
     if (statuses.length) query.status = { $in: statuses };
     if (/^\d{4}-\d{2}$/.test(String(req.query.period || ""))) query.period = String(req.query.period);
-    const docs = await OtRequest.find(query).select("-activityLog").sort({ createdAt: -1 }).limit(500).lean();
+    // ✅ (29 พ.ย. 2569) ?year=YYYY — หน้ารายงาน OT มุมมอง "ทั้งปี" (พนักงาน × เดือน) · ไม่ตัด 500 ใบล่าสุดข้ามปี
+    else if (/^\d{4}$/.test(String(req.query.year || ""))) query.period = { $regex: `^${String(req.query.year)}-` };
+    const docs = await OtRequest.find(query).select("-activityLog").sort({ createdAt: -1 }).limit(query.period?.$regex ? 3000 : 500).lean();
     res.json({ requests: docs.map((d) => redact(req, d)) });
   } catch (err) {
     console.error("❌ ดึงรายการ OT ไม่สำเร็จ:", err);
