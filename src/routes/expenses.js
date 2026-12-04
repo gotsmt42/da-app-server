@@ -66,7 +66,7 @@ const buddhistYear = () => new Date().getFullYear() + 543;
  */
 const DOC_PREFIX = { advance: "ADV", claim: "CLM", reimburse: "RMB", contractor: "CTR" };
 const KIND_LABEL = {
-  advance: "ใบเบิก Advance", claim: "ใบเคลม", reimburse: "ใบเบิกค่าใช้จ่าย (สำรองจ่าย)", contractor: "ใบเบิกค่าจ้างผู้รับเหมา",
+  advance: "ใบเบิก Advance", claim: "ใบเคลม", reimburse: "ใบเบิกค่าใช้จ่าย (สำรองจ่าย)", contractor: "ใบเบิกค่าจ้าง",
 };
 
 const seriesOf = (doc) => (doc?.kind === "claim" && ["reimburse", "contractor"].includes(doc?.claimType) ? doc.claimType : doc?.kind);
@@ -1645,7 +1645,7 @@ router.get("/contractor-history", verifyToken, async (req, res) => {
 router.post("/contractor-payments", verifyToken, upload.array("files", 15), async (req, res) => {
   try {
     if (!can(req.user, "requestExpense") && !can(req.user, "viewAllExpenses")) {
-      return res.status(403).json({ message: "คุณไม่มีสิทธิ์ออกใบเบิกค่าจ้างผู้รับเหมา" });
+      return res.status(403).json({ message: "คุณไม่มีสิทธิ์ออกใบเบิกค่าจ้าง" });
     }
     const me = actor(req);
     const subject = String(req.body.subject || "").trim().slice(0, 300);
@@ -1713,15 +1713,15 @@ router.post("/contractor-payments", verifyToken, upload.array("files", 15), asyn
     await sealRequester(req, doc);
     await attachUploads(req, doc, me, "invoice", "created");
     const instText = doc.installment.no ? ` งวดที่ ${doc.installment.no}${doc.installment.total ? `/${doc.installment.total}` : ""}` : "";
-    log(doc, "created", `ออกใบเบิกค่าจ้างผู้รับเหมา ${c.contractor.name}${instText} · ค่าจ้าง ${fullBaht(total)} · จ่ายสุทธิ ${fullBaht(m.net)}`, me);
+    log(doc, "created", `ออกใบเบิกค่าจ้าง ${c.contractor.name}${instText} · ค่าจ้าง ${fullBaht(total)} · จ่ายสุทธิ ${fullBaht(m.net)}`, me);
     await saveWithDocNo(doc, "contractor");
 
     const onBehalf = String(requesterUser._id) !== me.userId;
     notifyNextStep("review", doc, me, { prevBy: onBehalf ? `ออกใบแทนโดย ${fullNameOf(req.user)}` : "" });
     res.status(201).json({ expense: await withFullNames(doc.toObject()) });
   } catch (err) {
-    console.error("❌ ออกใบเบิกค่าจ้างผู้รับเหมาไม่สำเร็จ:", err);
-    res.status(500).json({ message: "ออกใบเบิกค่าจ้างผู้รับเหมาไม่สำเร็จ" });
+    console.error("❌ ออกใบเบิกค่าจ้างไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ออกใบเบิกค่าจ้างไม่สำเร็จ" });
   }
 });
 
@@ -2082,7 +2082,7 @@ router.post("/:id/approve", verifyToken, async (req, res) => {
     if (doc.status === "settled") {
       // ✅ ไม่มีส่วนต่าง = จบสายงานแล้ว — แจ้งผู้เบิกว่าเคลียร์เรียบร้อย (ไม่มีขั้นอนุมัติเบิกจ่ายให้ใครทำต่อ)
       notifyUsers(ownersOf(doc), me, {
-        title: isContractor(doc) ? "🏁 ปิดใบค่าจ้างผู้รับเหมา (ไม่มียอดต้องจ่าย)" : "🏁 เคลียร์ Advance เรียบร้อย",
+        title: isContractor(doc) ? "🏁 ปิดใบเบิกค่าจ้าง (ไม่มียอดต้องจ่าย)" : "🏁 เคลียร์ Advance เรียบร้อย",
         body: (isContractor(doc)
           ? [`${doc.docNo} · ${doc.contractor?.name || ""}`, `ค่าจ้าง ${fullBaht(doc.total)} หักมัดจำ/เบิกล่วงหน้าครบยอด`, `อนุมัติโดย ${fullNameOf(req.user)}`]
           : [
