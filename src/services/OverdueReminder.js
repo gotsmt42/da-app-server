@@ -478,7 +478,7 @@ async function checkAndNotifyExpiringContracts() {
       contractGroupId: { $exists: true, $nin: [null, ""] },
       contractEnd: { $ne: null, $gte: floor, $lte: horizon },
     })
-      .select("contractGroupId contractNo company site contractEnd resPerson team userId responsiblePersonId responsiblePerson")
+      .select("contractGroupId contractNo company site contractEnd resPerson team userId responsiblePersonId responsiblePerson renewDeclined")
       .lean();
     if (events.length === 0) return;
     // ต่อสัญญาแล้ว = ไม่ต้องแจ้งทั้ง "ใกล้หมด" และ "หมดอายุแล้ว" (ตรงกับแถบ "หมดอายุ · รอต่อสัญญา" ในแอป)
@@ -496,6 +496,8 @@ async function checkAndNotifyExpiringContracts() {
     const contracts = [];
     byContract.forEach((visits, gid) => {
       if (renewed.has(gid)) return;
+      // ✅ (7 ธ.ค. 2569) ลูกค้าไม่ต่อสัญญา = ปิดเรื่องแล้ว ไม่ต้องเตือนต่อ (ตรงกับแถบในแอป)
+      if (visits.some((v) => v.renewDeclined)) return;
       const head = visits[0];
       const end = moment(head.contractEnd).utcOffset(7 * 60).startOf("day");
       if (!end.isValid()) return;

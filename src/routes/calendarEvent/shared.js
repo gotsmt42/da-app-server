@@ -102,6 +102,8 @@ const CONTRACT_FIELD_LABELS = {
   // แยกกันเพื่อให้ติดป้ายว่าสัญญานี้เป็นของฝ่ายขายได้ โดยงานไม่หายไปจากปฏิทิน/หน้าดำเนินงานของช่าง
   departmentTag: "แผนก",
   statusNote: "หมายเหตุสถานะสัญญา",
+  renewDeclined: "ลูกค้าไม่ต่อสัญญา",
+  renewDeclinedReason: "เหตุผลที่ไม่ต่อสัญญา",
   remark: "หมายเหตุ",
   contactName: "ผู้ติดต่อหน้างาน",
   contactTel: "เบอร์ผู้ติดต่อ",

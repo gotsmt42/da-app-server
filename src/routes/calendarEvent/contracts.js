@@ -407,7 +407,7 @@ module.exports = (router) => {
       const {
         contractNo, quotationNo, contractStart, contractEnd, visitCount, intervalMonths, contractYears, estimatedDaysPerVisit, jobValue, commission, province, city,
         team, resPerson, responsiblePerson, responsiblePersonId, departmentTag, statusNote, remark, contactName, contactTel,
-        planFirstMonth, planMonths,
+        planFirstMonth, planMonths, renewDeclined, renewDeclinedReason,
       } = req.body;
 
       // ✅ (26 พ.ย. 2569) เดือนเข้าครั้งที่ 1 ของแผนงาน — "YYYY-MM" หรือ "" (ล้าง)
@@ -512,6 +512,13 @@ module.exports = (router) => {
       if (departmentTag !== undefined) update.departmentTag = departmentTag;
       // ✅ หมายเหตุสถานะ — ข้อความอิสระ ตัดช่องว่างหัวท้ายให้ (ช่องที่มีแต่ช่องว่าง = ตั้งใจล้างทิ้ง)
       if (statusNote !== undefined) update.statusNote = String(statusNote || "").trim();
+      // ✅ (7 ธ.ค. 2569) ลูกค้าไม่ต่อสัญญา — ปิดเรื่องต่อสัญญา (false = ยกเลิก กลับไปรอต่อ) · เหตุผลเป็นข้อความอิสระ
+      if (renewDeclined !== undefined) {
+        update.renewDeclined = renewDeclined === true || renewDeclined === "true";
+        update.renewDeclinedAt = update.renewDeclined ? new Date() : null;
+        if (!update.renewDeclined) update.renewDeclinedReason = "";
+      }
+      if (renewDeclinedReason !== undefined && update.renewDeclined !== false) update.renewDeclinedReason = String(renewDeclinedReason || "").trim().slice(0, 300);
       // ✅ หมายเหตุทั่วไป — ข้อความอิสระ ตัดช่องว่างหัวท้ายให้ (ช่องที่มีแต่ช่องว่าง = ตั้งใจล้างทิ้ง)
       if (remark !== undefined) update.remark = String(remark || "").trim();
       // ✅ ผู้ติดต่อหน้างาน — ระดับสัญญา (ทุกครั้งของสัญญาเดียวกันติดต่อคนเดียวกันเป็นปกติ)
