@@ -15,6 +15,7 @@
 const express = require("express");
 
 const Customer = require("../models/Customer");
+const SalesDoc = require("../models/SalesDoc");
 const verifyToken = require("../middleware/auth");
 const { CalendarEvent, can, withDepartmentScope, moment } = require("./calendarEvent/shared");
 
@@ -29,6 +30,10 @@ const PER_GROUP = 6;
  * ⚠️ ต้อง escape ก่อนเอาไปทำ RegExp เสมอ — ผู้ใช้พิมพ์ "(" หรือ "*" มาแล้ว query จะพังทั้งคำขอ
  *    และรูปแบบอย่าง "(a+)+" ยังทำให้ regex วิ่งนานผิดปกติจนเซิร์ฟเวอร์อืดได้
  */
+/** 🧾 (14 ธ.ค. 2569) เอกสารขาย — ชื่อ/ลิงก์ตรงกับเมนูเอกสารขายฝั่งแอป */
+const SD_LABEL = { quotation: "ใบเสนอราคา", invoice: "ใบวางบิล", tax_invoice: "ใบกำกับภาษี", receipt: "ใบเสร็จรับเงิน", cash_sale: "ขายเงินสด", credit_note: "ใบลดหนี้", debit_note: "ใบเพิ่มหนี้", delivery_note: "ใบส่งของ" };
+const SD_SLUG = { quotation: "quotation", invoice: "invoice", tax_invoice: "tax-invoice", receipt: "receipt", cash_sale: "cash-sale", credit_note: "credit-note", debit_note: "debit-note", delivery_note: "delivery-note" };
+
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 router.get("/", verifyToken, async (req, res) => {
@@ -51,7 +56,14 @@ router.get("/", verifyToken, async (req, res) => {
     // ⚠️ ห้ามรวม $or สองชุดด้วยการ spread ทับกัน — ตัวหลังจะกลืนตัวแรกทิ้งแล้วกลายเป็นเห็นทุกงาน
     const jobQuery = jobVisibility.$or ? { $and: [jobVisibility, jobMatch] } : jobMatch;
 
-    const [jobs, customers] = await Promise.all([
+    // ── เอกสารขาย — สิทธิ์เท่าหน้ารายการเอกสารขาย (routes/salesDocs.js): editFinance เห็นทุกใบ
+    //    ฝ่ายขาย (createSalesPlan) เห็นเฉพาะใบเสนอราคาที่ตัวเองสร้าง · คนอื่นไม่ค้นเลย
+    const sdAll = can(req.user, "editFinance");
+    const sdOwnQuote = !sdAll && can(req.user, "createSalesPlan");
+    const sdMatch = { $or: [{ docNumber: rx }, { "customer.name": rx }, { projectName: rx }, { jobTitle: rx }, { reference: rx }, { externalNo: rx }] };
+    const sdQuery = sdAll ? sdMatch : sdOwnQuote ? { $and: [sdMatch, { docType: "quotation", "createdBy.userId": String(userId) }] } : null;
+
+    const [jobs, customers, docs] = await Promise.all([
       CalendarEvent.find(withDepartmentScope(jobQuery, req))
         .select("title site company docNo status date start")
         .sort({ date: -1, createdAt: -1 })
@@ -61,6 +73,9 @@ router.get("/", verifyToken, async (req, res) => {
         .select("cCompany cSite cName tel")
         .limit(PER_GROUP)
         .lean(),
+      sdQuery
+        ? SalesDoc.find(sdQuery).select("docType docNumber status issueDate customer.name projectName amounts.net").sort({ issueDate: -1, createdAt: -1 }).limit(PER_GROUP).lean()
+        : Promise.resolve([]),
     ]);
 
     const groups = [
@@ -90,6 +105,17 @@ router.get("/", verifyToken, async (req, res) => {
           title: c.cCompany || c.cSite || c.cName || "(ไม่มีชื่อ)",
           sub: [c.cSite, c.cName, c.tel].filter(Boolean).join(" · "),
           href: "/customers",
+        })),
+      },
+      {
+        key: "salesDocs",
+        label: "เอกสารขาย",
+        items: docs.map((d) => ({
+          id: String(d._id),
+          title: [d.docNumber || "ร่าง", SD_LABEL[d.docType]].filter(Boolean).join(" · "),
+          sub: [d.customer?.name, d.projectName, d.issueDate ? moment(d.issueDate).format("D MMM YY") : "",
+            Number(d.amounts?.net) ? `฿${Number(d.amounts.net).toLocaleString("th-TH", { maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · "),
+          href: `/sales-docs/${SD_SLUG[d.docType] || "quotation"}/${d._id}`,
         })),
       },
     ].filter((g) => g.items.length);

@@ -22,6 +22,7 @@ const {
   DEPARTMENT,
   withDepartmentScope,
   MAX_VISIT_COUNT,
+  isJobParticipant,
 } = require("./shared");
 const { thaiDate } = require("../../utils/thaiDate");
 const { roundLabelOf } = require("../../utils/contractVisits");
@@ -1098,6 +1099,16 @@ module.exports = (router) => {
                 renotify: true,
               });
           notifyPromise.catch((err) => console.error("❌ Push notify error (comment):", err));
+          // 💬 @ชื่อ (ERP เฟส 5) — แจ้งคนที่ถูกกล่าวถึง เฉพาะคนที่เปิดดูงานนี้ได้ (มีชื่อในงาน / ดูงานทั้งหมด / ฝ่ายการเงิน)
+          if (Array.isArray(lastComment.mentions) && lastComment.mentions.length) {
+            const { resolveMentions, notifyMentions } = require("../../services/mentions");
+            resolveMentions(lastComment.mentions)
+              .then((list) => notifyMentions(
+                list.filter((m) => can(m.user, "viewAllJobs") || can(m.user, "editFinance") || isJobParticipant(updatedEvent, m.userId, m.user?.fname)),
+                { authorId: lastComment.userId, authorName: lastComment.userName, label: jobLabel, body: lastComment.message, url: `/operation/${updatedEvent._id}` },
+              ))
+              .catch((err) => console.error("❌ Push notify error (mention):", err));
+          }
         }
       }
 

@@ -19,6 +19,25 @@ const {
 } = require("./shared");
 const { thaiDate } = require("../../utils/thaiDate");
 
+const { sendPushToUsers } = require("../../services/PushNotify");
+const { billingStatus } = require("../../utils/billing");
+
+/** แจ้งผู้เกี่ยวข้องกับงานเมื่อบันทึกรับเงิน — ผู้รับผิดชอบ · ผู้ลงงาน · หัวหน้าทีม (ยกเว้นคนที่บันทึก) */
+async function notifyPayment(event, amount, actorId) {
+  const ids = [event.responsiblePersonId, event.resPerson, event.userId && String(event.userId)]
+    .filter(Boolean).map(String).filter((id) => id !== String(actorId || ""));
+  if (!ids.length) return;
+  const st = billingStatus(event.billing);
+  const where = [event.company, event.site].filter(Boolean).join(" · ") || event.title || "งาน";
+  await sendPushToUsers(ids, {
+    title: st.state === "paid" ? `💰 ลูกค้าชำระครบแล้ว ${Math.round(amount).toLocaleString("th-TH")} บาท` : `💰 รับเงินแล้ว ${Math.round(amount).toLocaleString("th-TH")} บาท`,
+    body: `${where}${event.billing?.invoiceNo ? ` · ${event.billing.invoiceNo}` : ""}${st.state === "paid" ? "" : `
+คงเหลือ ${Math.round(st.outstanding || 0).toLocaleString("th-TH")} บาท`}`,
+    url: `/billing?jobId=${event._id}`,
+    tag: `payment-${event._id}`,
+  });
+}
+
 module.exports = (router) => {
   // ── การวางบิล / รับเงิน ────────────────────────────────────────────────────
   // ⚠️ เฉพาะแอดมิน/manager เท่านั้น — เป็นข้อมูลการเงินล้วนๆ ใช้เกณฑ์เดียวกับการแก้ข้อมูลสัญญา
@@ -74,11 +93,34 @@ module.exports = (router) => {
       const amounts = computeBillingAmounts({ amountBeforeVat: base, vatRate, whtRate });
       const prev = event.billing || {};
 
+      // ✅ (10 ธ.ค. 2569 เฟส 3) ออกใบแจ้งหนี้ "ในระบบ" ไปแล้ว — ยอด/เลขที่ต้องตรงกับใบที่ออกเสมอ
+      //    แก้ยอดหรือเลขที่ไม่ได้จนกว่าจะยกเลิกใบนั้น (แก้วันที่/เครดิตเทอม/หมายเหตุ ได้ตามปกติ)
+      if (prev.invoiceSource === "system" && prev.invoiceDocId) {
+        const changedAmount = ["amountBeforeVat", "vatRate", "whtRate"].some((k) => Math.abs((Number(amounts[k]) || 0) - (Number(prev[k]) || 0)) > 0.004);
+        const changedNo = invoiceNo !== undefined && String(invoiceNo).trim() !== String(prev.invoiceNo || "");
+        if (changedAmount || changedNo) {
+          return res.status(409).json({ message: `งานนี้ออกใบแจ้งหนี้ในระบบแล้ว (เลขที่ ${prev.invoiceNo}) — ยกเลิกใบนั้นก่อน แล้วจึงแก้ยอด/เลขที่` });
+        }
+      }
+
+      // 🔗 (11 ธ.ค. 2569) บิลที่มาจากเอกสารขาย (ใบวางบิล/ใบกำกับภาษีที่ผูกงาน) — ยอด/เลขที่/วันที่ตามเอกสารจริงเสมอ
+      //    แก้ได้เฉพาะหมายเหตุ · แก้ยอดต้องแก้ที่เอกสารขาย (ไม่งั้นงานกับเอกสารจะไม่ตรงกัน)
+      if (prev.linkedChain) {
+        const changedAmount = ["amountBeforeVat", "vatRate", "whtRate"].some((k) => Math.abs((Number(amounts[k]) || 0) - (Number(prev[k]) || 0)) > 0.004);
+        const changedNo = invoiceNo !== undefined && String(invoiceNo).trim() !== String(prev.invoiceNo || "");
+        if (changedAmount || changedNo) return res.status(409).json({ message: `บิลของงานนี้มาจากเอกสารขาย (เลขที่ ${prev.invoiceNo}) — แก้ยอด/เลขที่ที่เมนูเอกสารขาย` });
+        if (note !== undefined) event.billing.note = String(note);
+        await event.save();
+        return res.json({ event: event.toObject() });
+      }
+
       // ⚠️ ต้องคง payments เดิมไว้เสมอ — route นี้แก้ "ข้อมูลใบวางบิล" อย่างเดียว การเขียนทับ
       // billing ทั้งก้อนจะลบประวัติการรับเงินที่บันทึกไว้แล้วทิ้งทั้งหมดโดยไม่มีอะไรเตือน
       event.billing = {
         ...prev.toObject?.() ?? prev,
         invoiceNo: invoiceNo === undefined ? (prev.invoiceNo || "") : String(invoiceNo).trim(),
+        // แบบเดิม (เลขที่จากโปรแกรมบัญชีภายนอก) — ไม่มีใบในระบบผูกอยู่ = "external"
+        invoiceSource: prev.invoiceSource === "system" && prev.invoiceDocId ? "system" : "external",
         invoicedAt: billedAt,
         creditTermDays: term,
         dueAt: computeDueAt(billedAt, term),
@@ -270,6 +312,8 @@ module.exports = (router) => {
 
       await event.save();
       res.json({ event: event.toObject() });
+      // ✅ (10 ธ.ค. 2569 เฟส 3) แจ้งผู้รับผิดชอบงาน/ผู้ลงงานว่าลูกค้าชำระแล้ว (ไม่แจ้งคนที่บันทึกเอง) — เงียบถ้าส่งไม่สำเร็จ
+      notifyPayment(event, amount, actor.id).catch((e) => console.error("⚠️ แจ้งเตือนรับเงินไม่สำเร็จ:", e.message));
     } catch (err) {
       console.error("❌ Error recording payment:", err);
       res.status(500).json({ message: "บันทึกการรับเงินไม่สำเร็จ" });
@@ -297,6 +341,10 @@ module.exports = (router) => {
       const item = event.billing?.payments?.id(paymentId);
       if (!item) return res.status(404).json({ message: "ไม่พบรายการรับเงินนี้" });
 
+      // ✅ (10 ธ.ค. 2569 เฟส 3) ใบเสร็จออกจากระบบแล้ว — เลขที่ต้องตรงกับใบในทะเบียน (ยกเลิกใบก่อนจึงแก้ได้)
+      if (req.body.receiptNo !== undefined && item.receiptDocId && String(req.body.receiptNo || "").trim() !== String(item.receiptNo || "")) {
+        return res.status(409).json({ message: `รายการนี้ออกใบเสร็จในระบบแล้ว (เลขที่ ${item.receiptNo}) — ยกเลิกใบเสร็จก่อนจึงจะแก้เลขที่ได้` });
+      }
       if (req.body.receiptNo !== undefined) {
         item.receiptNo = String(req.body.receiptNo || "").trim();
       }
@@ -344,6 +392,13 @@ module.exports = (router) => {
       if (!requireEventFinanceAccess(req, res, event)) return;
       const item = event.billing?.payments?.id(req.params.paymentId);
       if (!item) return res.status(404).json({ message: "ไม่พบรายการรับเงินนี้" });
+      if (item.synced) return res.status(409).json({ message: `รายการนี้มาจาก${item.receiptNo ? ` ${item.receiptNo}` : "เอกสารขาย"} — ยกเลิกเอกสารนั้นที่เมนูเอกสารขาย รายการจะหายเอง` });
+      // ✅ (10 ธ.ค. 2569 เฟส 3) ออกใบเสร็จในระบบไปแล้ว — ต้องยกเลิกใบเสร็จก่อน (เลขที่ใบเสร็จต้องอธิบายได้เสมอ)
+      if (item.receiptDocId) {
+        const SalesDoc = require("../../models/SalesDoc");
+        const rc = await SalesDoc.findById(item.receiptDocId).select("status docNumber").lean();
+        if (rc && rc.status !== "cancelled") return res.status(409).json({ message: `รายการนี้ออกใบเสร็จในระบบแล้ว (เลขที่ ${rc.docNumber}) — ยกเลิกใบเสร็จก่อนจึงจะลบรายการได้` });
+      }
 
       const actor = financeActor(req);
       const removedAmount = Number(item.amount) || 0;

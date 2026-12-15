@@ -29,6 +29,7 @@ const OrgSetting = require("../models/OrgSetting");
 const CalendarEvent = require("../models/Events");
 const DocCounter = require("../models/DocCounter");
 const verifyToken = require("../middleware/auth");
+const { waitingMine, WAIT_CAP } = require("../utils/waitingMine");
 const { can, rankLabelOf, titleOf, normalizeRank, rankFilter, effectiveCapabilities, CAPABILITIES, DEPARTMENT, isSuperAdmin } = require("../config/roles");
 const { cloudinary } = require("../config/cloudinary");
 const { fileFilter, limits } = require("../config/upload");
@@ -806,9 +807,12 @@ router.get("/summary", verifyToken, async (req, res) => {
       Expense.countDocuments({ "requester.userId": uid, kind: "advance", status: "paid" }),
     ]);
 
+    // ✅ ใบของฉันที่รอคนอื่น (ตรวจสอบ/อนุมัติ/จ่ายเงิน) — แถว "รอใคร" ในศูนย์งาน
+    const waitingRows = await waitingMine(Expense, uid, ["pending", "reviewed", "approved"], { kind: "$kind", claimType: "$claimType" }, { capOf: (r) => WAIT_CAP.expense[r.status] });
     res.json({
       pending, reviewing, toPay, awaitingClaim, overdueClear, toSettle,
       inboxPending, inboxReviewing, inboxDisburse, awaitingClaimMine,
+      waitingMine: waitingRows.map(({ claimType, ...r }) => ({ ...r, kind: r.kind === "claim" && claimType === "contractor" ? "contractor" : r.kind })),
       advanceRejectedMine, claimRejectedMine,
       outstandingAmount: money(outstanding[0]?.total || 0),
       contractor: {

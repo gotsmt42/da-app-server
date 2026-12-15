@@ -170,6 +170,11 @@ const eventSchema = new mongoose.Schema(
     docNo: { type: String },
     company: { type: String },
     site: { type: String, required: true },
+    /**
+     * ✅ (10 ธ.ค. 2569 เฟส 2) ลูกค้า/โครงการในทะเบียน — ระบบเติมให้เองทุกครั้งที่บันทึก (ดู hook ท้ายไฟล์)
+     * company/site ยังเป็นชื่อที่แสดงผลเหมือนเดิม แต่ถูกปรับเป็นชื่อหลักของทะเบียนเมื่อเทียบแล้วเป็นรายเดียวกัน
+     */
+    customerId: { type: mongoose.Schema.Types.ObjectId, ref: "Customer", index: true, default: null },
     province: { type: String, trim: true, default: "" },
     city: { type: String, trim: true, default: "" },
     title: { type: String, required: true },
@@ -231,6 +236,22 @@ const eventSchema = new mongoose.Schema(
     // ไปด้วยเงียบๆ ทั้งที่ยอดจริงที่ออกให้ลูกค้าไปแล้วเปลี่ยนไม่ได้ (ดู computeBillingAmounts ฝั่ง route)
     billing: {
       invoiceNo: { type: String, default: "" },
+      /**
+       * ✅ (10 ธ.ค. 2569 เฟส 3 วงจรรับเงิน) ใบแจ้งหนี้/ใบกำกับภาษีที่ "ออกจากระบบ" (เอกสารขาย SalesDoc)
+       * ⚠️ 2 รูปแบบคู่กันตามที่ผู้ใช้สั่ง — invoiceSource "external" = เลขที่/ไฟล์จากโปรแกรมบัญชีเดิม (แนบไฟล์แบบเดิม)
+       *    "system" = ออกในระบบ (มีเลขที่เดินหน้าของระบบ + PDF) · ว่าง = ข้อมูลเก่าก่อนมีฟิลด์นี้ (ถือเป็นภายนอก)
+       */
+      invoiceSource: { type: String, enum: ["", "external", "system"], default: "" },
+      invoiceDocId: { type: mongoose.Schema.Types.ObjectId, ref: "SalesDoc", default: null },
+      invoiceDocType: { type: String, default: "" },
+      /**
+       * 🔗 (11 ธ.ค. 2569 ผู้ใช้: "ให้สามารถเชื่อมโยงกับเอกสารขายจริง … แต่ยังคงอัพภายนอกได้แบบเดิม")
+       *    linkedChain = บิลนี้ "สะท้อน" ใบวางบิล/ใบกำกับภาษี/ขายเงินสด ที่ผูกงานนี้ในเมนูเอกสารขาย (services/jobLinkSync)
+       *    ยอด/เลขที่/วันที่/การรับเงิน (ใบเสร็จ) อัปเดตตามเอกสารจริงเอง — แก้ที่เอกสารขาย ไม่ใช่ที่กล่องนี้
+       *    linkedDocIds = ใบที่นับเป็นบิลนี้ (รายงานลูกหนี้ใช้กันนับซ้ำ)
+       */
+      linkedChain: { type: Boolean, default: false },
+      linkedDocIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
       invoicedAt: { type: Date, default: null, index: true },
       // เครดิตเทอม: จำนวนวันที่ให้ลูกค้าชำระนับจากวันวางบิล
       creditTermDays: { type: Number, default: 30 },
@@ -263,6 +284,10 @@ const eventSchema = new mongoose.Schema(
           // ✅ เลขที่ใบเสร็จ/ใบกำกับที่ออกให้ลูกค้าสำหรับการรับเงินครั้งนี้ — ผูกกับ "รายการรับเงิน"
           // ไม่ใช่กับใบวางบิล เพราะบิลใบเดียวอาจแบ่งรับหลายงวด แต่ละงวดออกใบเสร็จคนละใบ
           receiptNo: { type: String, default: "" },
+          /** ✅ (10 ธ.ค. 2569 เฟส 3) ใบเสร็จที่ออกจากระบบสำหรับการรับเงินครั้งนี้ (ว่าง = ใบเสร็จภายนอก/ยังไม่ออก) */
+          receiptDocId: { type: mongoose.Schema.Types.ObjectId, ref: "SalesDoc", default: null },
+          /** 🔗 รายการที่ระบบสร้างจากใบเสร็จ/ใบลดหนี้/ขายเงินสดในเอกสารขาย (billing.linkedChain) — ลบ/แก้ที่นี่ไม่ได้ */
+          synced: { type: Boolean, default: false },
           // ✅ หลักฐานการโอน/ใบเสร็จที่แนบไว้ (1 ใบต่อ 1 รายการรับเงิน)
           // ⚠️ เก็บเป็นฟิลด์แบนๆ ให้เข้าชุดกับ quotationFollowUps ที่ใช้ evidenceFileName/Url/Type
           // อยู่แล้ว ไม่ได้ทำเป็น object ซ้อนหรือ array — 1 การรับเงินมีหลักฐานใบเดียวก็พอ
@@ -297,6 +322,25 @@ const eventSchema = new mongoose.Schema(
     // ด้านบนซึ่งบอกแค่ว่า "มีไฟล์ไหม" เท่านั้น ฟิลด์ชุดนี้ติดตามว่าเกิดอะไรขึ้นหลังจากอัพโหลดแล้ว
     // (ส่งลูกค้าหรือยัง / ลูกค้าอนุมัติ-ปฏิเสธ-ขอแก้ไข / ใครเป็นคนบันทึกผล / มูลค่างาน)
     quotationStatus: { type: String, enum: ["sent", "approved", "rejected", "revising"] },
+    /**
+     * 🔗 (11 ธ.ค. 2569) ใบเสนอราคาจากระบบ (เมนูเอกสารขาย) ที่ผูกงานนี้ — quotationLinked = มีใบในระบบที่ออกแล้ว
+     *    เลขที่/มูลค่า/วันที่/ยืนราคา และผลอนุมัติ/ปฏิเสธ ตามใบจริงอัตโนมัติ (services/jobLinkSync) · แนบไฟล์ภายนอกได้เหมือนเดิม
+     */
+    quotationLinked: { type: Boolean, default: false },
+    /**
+     * 🔗 เอกสารขายทุกใบที่ผูกงานนี้ (ทุกวันของงานเดียวกัน · ไม่รวมใบที่ยกเลิก) — สำเนาย่อสำหรับแสดงในงาน/หน้าการเงิน
+     *    ⚠️ ต้นฉบับคือ SalesDoc.eventId — ฟิลด์นี้เขียนโดย services/jobLinkSync เท่านั้น
+     */
+    salesDocLinks: {
+      type: [{
+        _id: false,
+        docId: { type: mongoose.Schema.Types.ObjectId, ref: "SalesDoc" },
+        docType: String, docNumber: String, status: String,
+        total: Number, issueDate: Date, dueDate: Date,
+        eventId: { type: mongoose.Schema.Types.ObjectId },
+      }],
+      default: undefined,
+    },
     quotationSentAt: Date,
     quotationDecisionAt: Date,
     quotationDecisionBy: { type: String },
@@ -702,6 +746,8 @@ const eventSchema = new mongoose.Schema(
         role: String,
         message: String,
         timestamp: { type: Date, default: Date.now },
+        // 💬 (14 ธ.ค. 2569 ERP เฟส 5) @ชื่อ ในข้อความ — คนที่ถูกกล่าวถึงได้แจ้งเตือน (routes/calendarEvent/core.js)
+        mentions: { type: [{ _id: false, userId: String, name: String }], default: undefined },
       },
     ],
 
@@ -739,6 +785,45 @@ eventSchema.pre("save", async function () {
   const { assignJobNo } = require("../utils/jobNumber");
   await assignJobNo(this);
 });
+
+// ✅ (10 ธ.ค. 2569 เฟส 2 ข้อมูลลูกค้าชุดเดียว) ผูกงานกับทะเบียนลูกค้าทุกครั้งที่บันทึก ไม่ว่าจะมาจากหน้าไหน
+//    • ชื่อที่ตรงกับทะเบียน (ตรงตัว / ชื่อเดิมที่เคยรวมไว้ / เทียบแล้วเท่ากัน) → ใช้ชื่อหลักของทะเบียน + customerId
+//    • ไม่เจอในทะเบียน → เก็บตามที่พิมพ์ (customerId ว่าง) — ไปโผล่ในหน้า "ตรวจข้อมูลลูกค้า" ให้แอดมินผูก/เพิ่ม
+//    ⚠️ ห้ามทำให้การบันทึกงานล้ม — ทะเบียนมีปัญหาก็บันทึกงานตามที่พิมพ์ไปก่อน
+{
+  const applyResolved = async (target, company, site) => {
+    try {
+      const hit = await require("../services/customerRegistry").resolve(company, site);
+      if (!hit) return null;
+      return { company: hit.customer.cCompany || "", site: hit.customer.cSite, customerId: hit.customer._id, how: hit.how };
+    } catch (err) {
+      console.error("⚠️ ผูกงานกับทะเบียนลูกค้าไม่สำเร็จ:", err.message);
+      return null;
+    }
+  };
+  eventSchema.pre("save", async function () {
+    if (!(this.isNew || this.isModified("company") || this.isModified("site") || !this.customerId)) return;
+    const touched = this.isNew || this.isModified("company") || this.isModified("site");
+    const r = await applyResolved(this, this.company, this.site);
+    // ⚠️ บันทึกเรื่องอื่น (เช่นกดรับทราบ) ที่ไม่ได้แก้ชื่อ — ผูก id อย่างเดียวเมื่อชื่อตรงตัว ไม่เปลี่ยนชื่อทีละวันของงานหลายวัน
+    //    (ชื่อที่ต้องปรับให้เป็นชื่อหลัก ทำทีเดียวทั้งชุดในรอบซิงก์ — ดู syncAllEvents)
+    if (r && (touched || r.how === "exact")) { this.company = r.company; this.site = r.site; this.customerId = r.customerId; }
+    else if (touched) this.customerId = null;
+  });
+  // updateOne/updateMany/findOneAndUpdate ที่แก้ชื่อบริษัท/โครงการ — ปรับชื่อ + customerId ในคำสั่งเดียวกัน
+  eventSchema.pre(["updateOne", "updateMany", "findOneAndUpdate"], async function () {
+    if (this.getOptions()?.skipCustomerResolve) return;
+    const u = this.getUpdate() || {};
+    const set = u.$set || u;
+    if (!("company" in set) && !("site" in set)) return;
+    // ⚠️ แก้แค่ช่องเดียว (เช่นเฉพาะ site) ต้องรู้อีกช่องจากเอกสารจริง — กรณีนี้ข้าม ให้ hook save/รอบซิงก์รายวันจัดการ
+    if (!("company" in set) || !("site" in set)) return;
+    const r = await applyResolved(null, set.company, set.site);
+    const patch = r ? { company: r.company, site: r.site, customerId: r.customerId } : { customerId: null };
+    if (u.$set) Object.assign(u.$set, patch); else Object.assign(u, patch);
+    this.setUpdate(u);
+  });
+}
 
 // ✅ เช็คช่างชนกัน (double-booking) ต้อง query ตาม resPerson + ช่วงวันที่ทุกครั้งที่สร้าง/แก้ไขงาน
 // เดิมไม่มี index รองรับเลย (มีแค่ jobGroupId/unscheduled แยกฟิลด์เดี่ยวๆ) query จะช้าเมื่อข้อมูลเยอะขึ้น

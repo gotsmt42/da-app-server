@@ -7,6 +7,9 @@ const { can } = require("../config/roles");
 
 const DOC_STATUSES = ["issued", "sent", "acknowledged", "cancelled"];
 const DOC_TYPES = ["notice", "delivery"];
+// ✅ (10 ธ.ค. 2569 เฟส 3) เอกสารการเงินที่ออกจากระบบ — ออก/ยกเลิกผ่าน routes/financeDocs.js เท่านั้น (ผูกกับบิล/การรับเงิน)
+//    ทะเบียนนี้แสดง/ค้นหาได้ แต่ห้ามสร้าง แก้ หรือยกเลิกตรงนี้ ไม่งั้นบิลกับเอกสารจะไม่ตรงกัน
+const FINANCE_TYPES = ["invoice", "tax_invoice", "receipt"];
 
 const isAdminOrManager = (req) => can(req.user, "editDocuments");
 
@@ -67,7 +70,8 @@ router.get("/", verifyToken, async (req, res) => {
     // ✅ แยกเป็น 2 ตัวกรอง: baseFilter (ทุกเงื่อนไข "ยกเว้น" สถานะ) ใช้นับยอดชิป — ยอดจึงคงที่และ
     // ถูกต้องเสมอไม่ว่าจะเลือกชิปไหนอยู่ ส่วน filter (รวมสถานะ) ใช้ดึงรายการจริง
     const baseFilter = {};
-    if (docType && DOC_TYPES.includes(docType)) baseFilter.docType = docType;
+    if (docType && (DOC_TYPES.includes(docType) || FINANCE_TYPES.includes(docType))) baseFilter.docType = docType;
+    else if (docType === "finance") baseFilter.docType = { $in: FINANCE_TYPES };
 
     // ✅ ช่วงวันที่ "ออกเอกสาร" — to ต้องครอบทั้งวัน (ผู้ใช้เลือก 12/8 ต้องได้ใบที่ออกตอน 23:59 ด้วย)
     if (from || to) {
@@ -223,6 +227,8 @@ router.put("/:id/revise", verifyToken, async (req, res) => {
     const target = await IssuedDocument.findById(req.params.id);
     if (!target) return res.status(404).json({ message: "ไม่พบเอกสารนี้ในทะเบียน" });
     if (target.status === "cancelled") return res.status(409).json({ message: "ใบนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้" });
+    // ⚠️ ใบแจ้งหนี้/ใบกำกับภาษี/ใบเสร็จ แก้ย้อนหลังไม่ได้ (หลักฐานทางบัญชี) — ยกเลิกแล้วออกใหม่แทน
+    if (FINANCE_TYPES.includes(target.docType)) return res.status(409).json({ message: "เอกสารการเงินแก้ไขย้อนหลังไม่ได้ — ยกเลิกแล้วออกใบใหม่แทน" });
     const isOwner = String(target.issuedBy || "") === String(req.user?._id || "");
     if (!isAdminOrManager(req) && !isOwner) return res.status(403).json({ message: "แก้ไขได้เฉพาะเอกสารที่คุณเป็นผู้ออก หรือผู้มีสิทธิ์แก้เอกสาร" });
     const b = req.body || {};
@@ -260,6 +266,9 @@ router.patch("/:id", verifyToken, async (req, res) => {
     const isOwner = String(target.issuedBy || "") === String(req.user?._id || "");
     if (!isAdminOrManager(req) && !isOwner) {
       return res.status(403).json({ message: "แก้ไขได้เฉพาะเอกสารที่คุณเป็นผู้ออกเท่านั้น" });
+    }
+    if (FINANCE_TYPES.includes(target.docType) && req.body?.status === "cancelled") {
+      return res.status(409).json({ message: "ยกเลิกเอกสารการเงินที่หน้า \"วางบิล / รับเงิน\" ของงานนั้น — ระบบจะปลดเลขที่ออกจากบิลให้ด้วย" });
     }
     const update = {};
     if (req.body?.status !== undefined) {

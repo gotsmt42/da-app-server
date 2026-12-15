@@ -126,10 +126,19 @@ const TOPICS_BY_BASE = {
   dispatch: ["dispatch", "events"],
   expenses: ["expenses"],
   ot: ["ot"],
+  // ใบลา — อนุมัติ/ยกเลิก/เปลี่ยนคนแทน กระทบตารางงานช่างด้วย (ป้ายลาบนปฏิทิน · ทีมในงาน)
+  leave: ["leave", "events"],
   purchase: ["purchase"],
   // สต๊อก · ทรัพย์สินแผนก — ยอดคงเหลือ/ใบเบิก ขยับทุกหน้าจอทันที
   stock: ["stock"],
   settings: ["settings"],
+  // เอกสารขาย (ใบเสนอราคา/วางบิล/ใบกำกับ/ใบเสร็จ …) — ทั้งจากเมนูเอกสารขายและจากบิลของงาน
+  "sales-docs": ["sales-docs"],
+  "finance-docs": ["sales-docs"],
+  // 🧾 ภาษีฝั่งจ่าย (50 ทวิ · ภาษีซื้อ)
+  tax: ["tax"],
+  // 💬 ความคิดเห็น/@กล่าวถึง (ERP เฟส 5) — กล่องความคิดเห็นที่เปิดอยู่ดึงใหม่ทันที
+  comments: ["comments"],
   // เนื้อหาเว็บไซต์ + คำขอจากเว็บ (ป้ายตัวเลข "คำขอใหม่" บนเมนูขยับทันทีที่ลูกค้ากดส่ง)
   web: ["website", "leads"],
 };
@@ -143,6 +152,9 @@ const NOT_A_CHANGE = [
   /^\/expenses\/[^/]+\/blank-claim-form/,
 ];
 
+/** path ที่กระทบหมวดอื่นเพิ่ม — บิลของงานออกใบแจ้งหนี้/ใบกำกับ/ใบเสร็จในเมนูเอกสารขายด้วย */
+const EXTRA_TOPICS = [[/^\/events\/[^/]+\/billing(\/|$)/, "sales-docs"], [/^\/tax\/wht(\/|$)/, "expenses"]];
+
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 /**
@@ -155,8 +167,8 @@ function publishMutations(req, res, next) {
   const path = req.path || "";
   if (NOT_A_CHANGE.some((re) => re.test(path))) return next();
   const [, base = "", second = ""] = path.split("/");
-  const topics = TOPICS_BY_BASE[base];
-  if (!topics) return next();
+  const topics = [...(TOPICS_BY_BASE[base] || []), ...EXTRA_TOPICS.filter(([re]) => re.test(path)).map(([, t]) => t)];
+  if (!topics.length) return next();
 
   res.on("finish", () => {
     if (res.statusCode >= 400) return;

@@ -16,6 +16,17 @@ const verifyToken = require("../middleware/auth");
 const { can } = require("../config/roles");
 const { resolveMapUrl } = require("../services/mapEmbed");
 const checkFile = require("../middleware/checkFile");
+const registry = require("../services/customerRegistry");
+const { normName, normKey } = require("../utils/customerNames");
+
+/** ทะเบียนลูกค้า (ตรวจข้อมูล/รวม/ผูกชื่อ) — เฉพาะผู้ดูแลข้อมูลหลัก */
+const requireMaster = (req, res, next) => (can(req.user, "manageMasterData")
+  ? next()
+  : res.status(403).json({ message: "เฉพาะผู้ดูแลข้อมูลหลัก (แอดมิน/ผู้จัดการ) เท่านั้น" }));
+const clean = (v) => String(v ?? "").trim();
+const personName = (u) => [u?.fname, u?.lname].filter(Boolean).join(" ") || u?.username || "";
+/** ช่องข้อมูลที่เติมจากแถวที่ถูกรวมเข้ามา (เฉพาะช่องที่แถวหลักยังว่าง) */
+const FILL_FIELDS = ["cName", "tel", "cEmail", "address", "tax", "mapUrl"];
 
 // Route to get all products
 router.get("/", verifyToken, async (req, res) => {
@@ -121,12 +132,21 @@ router.patch("/map", verifyToken, async (req, res) => {
 
     // ⚠️ ทะเบียนลูกค้ามี unique index ที่ (cCompany, cSite) — ต้อง match ด้วยคู่นี้เท่านั้น
     // ⚠️ ต้องใส่ userId ให้แถวใหม่เสมอ (GET /api/customer อ่านฟิลด์นี้ — แถวไม่มีเจ้าของเคยทำให้ 500)
-    await Customer.updateOne(
-      { cCompany: company, cSite: site },
-      { $set: { mapUrl }, $setOnInsert: { cCompany: company, cSite: site, userId: req.userId } },
-      { upsert: true }
-    );
-    const customer = await Customer.findOne({ cCompany: company, cSite: site }).lean();
+    // ✅ (10 ธ.ค. 2569 เฟส 2) ชื่อที่เป็นลูกค้าเดิมในทะเบียน (ชื่อเดิม/พิมพ์ต่างกัน) → แก้พิกัดที่แถวนั้น ไม่สร้างแถวซ้ำ
+    const hit = await registry.resolve(company, site);
+    if (hit) {
+      await Customer.updateOne({ _id: hit.customer._id }, { $set: { mapUrl } });
+    } else {
+      await Customer.updateOne(
+        { cCompany: company, cSite: site },
+        { $set: { mapUrl }, $setOnInsert: { cCompany: company, cSite: site, userId: req.userId } },
+        { upsert: true }
+      );
+    }
+    const customer = hit
+      ? await Customer.findById(hit.customer._id).lean()
+      : await Customer.findOne({ cCompany: company, cSite: site }).lean();
+    registry.invalidate();
     res.json({ customer });
   } catch (err) {
     console.error("❌ แก้พิกัดโครงการไม่สำเร็จ:", err);
@@ -147,6 +167,232 @@ router.get("/map/embed", verifyToken, async (req, res) => {
   } catch (err) {
     console.error("⚠️ แปลงลิงก์แผนที่ไม่สำเร็จ:", err.message);
     res.json({ location: null });
+  }
+});
+
+/**
+ * ── ตรวจข้อมูลลูกค้า (10 ธ.ค. 2569 เฟส 2 "ข้อมูลลูกค้า/โครงการเป็นชุดเดียว") ─────────────────────
+ * GET /api/customer/quality — สิ่งที่ทำให้ข้อมูลลูกค้าแตกเป็นหลายชุด:
+ *   • unlinked   ชื่อบริษัท+โครงการที่ใช้ในงาน แต่ไม่อยู่ในทะเบียน (พร้อมลูกค้าที่น่าจะใช่)
+ *   • duplicates ลูกค้าในทะเบียนที่น่าจะเป็นรายเดียวกัน (sure = ชื่อเทียบแล้วเท่ากัน · maybe = ชื่อโครงการเดียวกัน)
+ *   • stats      ภาพรวม + ช่องที่ยังว่าง (พิกัด/ผู้ติดต่อ)
+ */
+router.get("/quality", verifyToken, requireMaster, async (req, res) => {
+  try {
+    registry.invalidate();
+    const [customers, pairs] = await Promise.all([
+      Customer.find({}).select("cCompany cSite cName tel cEmail address tax mapUrl aliases notSame createdAt").lean(),
+      registry.eventPairs(),
+    ]);
+    const byId = new Map(customers.map((c) => [String(c._id), { ...c, jobs: 0, lastJob: null }]));
+    const unlinked = [];
+    let jobsLinked = 0;
+    let jobsUnlinked = 0;
+    for (const p of pairs) {
+      const hit = await registry.resolve(p.company, p.site);
+      const row = hit && byId.get(String(hit.customer._id));
+      if (row) {
+        row.jobs += p.count;
+        if (p.last && (!row.lastJob || p.last > row.lastJob)) row.lastJob = p.last;
+        jobsLinked += p.count;
+      } else {
+        jobsUnlinked += p.count;
+        unlinked.push(p);
+      }
+    }
+    // ลูกค้าที่น่าจะใช่ของชื่อที่ยังไม่อยู่ในทะเบียน — ชื่อโครงการตรงกัน/คล้ายกัน (+ บริษัทตรงกัน)
+    const cand = [...byId.values()].map((c) => ({ c, site: normName(c.cSite), company: normName(c.cCompany) }));
+    const suggest = (p) => {
+      const site = normName(p.site);
+      const company = normName(p.company);
+      if (!site) return [];
+      return cand.map(({ c, site: cs, company: cc }) => {
+        let score = 0;
+        let why = "";
+        if (cs === site) { score = 0.85; why = "ชื่อโครงการตรงกัน"; }
+        else if (cs.length >= 4 && site.length >= 4 && (cs.includes(site) || site.includes(cs))) { score = 0.6; why = "ชื่อโครงการคล้ายกัน"; }
+        if (score && company && cc === company) { score += 0.1; why += " · บริษัทตรงกัน"; }
+        return { _id: c._id, cCompany: c.cCompany || "", cSite: c.cSite, jobs: c.jobs, score, why };
+      }).filter((x) => x.score >= 0.6).sort((a, b) => b.score - a.score || b.jobs - a.jobs).slice(0, 3);
+    };
+    const unlinkedOut = unlinked
+      .sort((a, b) => b.count - a.count)
+      .map((p) => ({ company: p.company, site: p.site, count: p.count, last: p.last, suggestions: suggest(p) }));
+
+    // รายชื่อซ้ำในทะเบียน
+    const groups = [];
+    const inSure = new Set();
+    const byNorm = new Map();
+    byId.forEach((c) => {
+      const k = normKey(c.cCompany, c.cSite);
+      if (!byNorm.has(k)) byNorm.set(k, []);
+      byNorm.get(k).push(c);
+    });
+    byNorm.forEach((list, key) => {
+      if (list.length < 2) return;
+      list.forEach((c) => inSure.add(String(c._id)));
+      groups.push({ key: `n:${key}`, level: "sure", reason: "ชื่อเดียวกัน แต่พิมพ์ต่างกัน (วรรค/ตัวสะกด/คำว่าบริษัท-จำกัด)", list });
+    });
+    const bySite = new Map();
+    byId.forEach((c) => {
+      if (inSure.has(String(c._id))) return;
+      const k = normName(c.cSite);
+      if (!k) return;
+      if (!bySite.has(k)) bySite.set(k, []);
+      bySite.get(k).push(c);
+    });
+    bySite.forEach((list, key) => {
+      if (list.length < 2) return;
+      // ⚠️ คู่ที่แอดมินยืนยันแล้วว่า "คนละราย" ทุกคู่ = ไม่ต้องเตือนซ้ำ
+      const ids = list.map((c) => String(c._id));
+      const allDismissed = ids.every((a) => ids.every((b) => a === b || (byId.get(a).notSame || []).includes(b)));
+      if (allDismissed) return;
+      groups.push({ key: `s:${key}`, level: "maybe", reason: "ชื่อโครงการเดียวกัน แต่ชื่อบริษัทต่างกัน", list });
+    });
+    const shape = (c) => ({
+      _id: c._id, cCompany: c.cCompany || "", cSite: c.cSite, cName: c.cName || "", tel: c.tel || "", mapUrl: c.mapUrl || "",
+      address: c.address || "", jobs: c.jobs, lastJob: c.lastJob, aliases: c.aliases || [], createdAt: c.createdAt,
+    });
+    const duplicates = groups
+      .map((g) => ({ ...g, list: g.list.map(shape).sort((a, b) => b.jobs - a.jobs) }))
+      .sort((a, b) => (a.level === b.level ? 0 : a.level === "sure" ? -1 : 1) || b.list.length - a.list.length);
+
+    const all = [...byId.values()];
+    res.json({
+      unlinked: unlinkedOut,
+      duplicates,
+      stats: {
+        customers: all.length,
+        pairs: pairs.length,
+        jobsLinked,
+        jobsUnlinked,
+        unlinkedPairs: unlinkedOut.length,
+        duplicateGroups: duplicates.length,
+        noMap: all.filter((c) => !c.mapUrl).length,
+        noContact: all.filter((c) => !c.cName && !c.tel).length,
+        unused: all.filter((c) => !c.jobs).length,
+      },
+    });
+  } catch (err) {
+    console.error("❌ ตรวจข้อมูลลูกค้าไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ตรวจข้อมูลลูกค้าไม่สำเร็จ" });
+  }
+});
+
+/**
+ * POST /api/customer/merge { targetId, sourceIds[] } — รวมรายชื่อซ้ำเข้าแถวหลัก
+ *   ชื่อของแถวที่ถูกรวม (และชื่อเดิมของมัน) → เปลี่ยนเป็นชื่อหลักในงาน/ใบแจ้งงาน/ใบเบิก/ใบขอซื้อ ทั้งหมด
+ *   เก็บเป็นชื่อเดิม (aliases) ของแถวหลัก — พิมพ์ชื่อแบบเดิมมาอีกก็เข้าแถวหลักเอง · ช่องที่แถวหลักยังว่างเติมจากแถวที่รวม
+ */
+router.post("/merge", verifyToken, requireMaster, async (req, res) => {
+  try {
+    const targetId = clean(req.body.targetId);
+    const sourceIds = [...new Set((req.body.sourceIds || []).map(clean))].filter((id) => id && id !== targetId);
+    if (!targetId || !sourceIds.length) return res.status(400).json({ message: "เลือกรายชื่อหลัก และรายชื่อที่จะรวมเข้าไปอย่างน้อย 1 รายการ" });
+    const target = await Customer.findById(targetId);
+    if (!target) return res.status(404).json({ message: "ไม่พบรายชื่อหลัก" });
+    const sources = await Customer.find({ _id: { $in: sourceIds } });
+    if (!sources.length) return res.status(404).json({ message: "ไม่พบรายชื่อที่จะรวม" });
+    const to = { company: target.cCompany || "", site: target.cSite };
+    const total = { events: 0, dispatch: 0, expenses: 0, purchase: 0 };
+    for (const src of sources) {
+      const names = [{ company: src.cCompany || "", site: src.cSite }, ...(src.aliases || []).map((a) => ({ company: a.company || "", site: a.site }))];
+      let jobs = 0;
+      for (const n of names) {
+        const r = await registry.renameEverywhere(n, to, target._id);
+        Object.keys(total).forEach((k) => { total[k] += r[k]; });
+        jobs += r.events;
+        registry.addAlias(target, n.company, n.site);
+      }
+      FILL_FIELDS.forEach((f) => { if (!clean(target[f]) && clean(src[f])) target[f] = src[f]; });
+      target.mergeLog.push({ company: src.cCompany || "", site: src.cSite, byUserId: String(req.userId || ""), byName: personName(req.user), jobs });
+      await Events_unlinkCustomer(src._id, target._id);
+      await Customer.deleteOne({ _id: src._id });
+    }
+    await target.save();
+    registry.invalidate();
+    res.json({ customer: target, moved: total, merged: sources.length });
+  } catch (err) {
+    console.error("❌ รวมรายชื่อลูกค้าไม่สำเร็จ:", err);
+    res.status(500).json({ message: "รวมรายชื่อลูกค้าไม่สำเร็จ" });
+  }
+});
+
+/** งานที่ยังผูก id ของแถวที่ถูกลบ/รวม → ย้ายไปแถวใหม่ (หรือปลด) */
+async function Events_unlinkCustomer(fromId, toId = null) {
+  await CalendarEvent.updateMany({ customerId: fromId }, { $set: { customerId: toId } }, { skipCustomerResolve: true });
+}
+
+/**
+ * POST /api/customer/link { customerId, pairs:[{company, site}] } — ชื่อที่พิมพ์ในงาน (ไม่อยู่ในทะเบียน) คือลูกค้ารายนี้
+ *   งานที่ใช้ชื่อนั้นเปลี่ยนเป็นชื่อหลัก + จำชื่อนั้นไว้เป็นชื่อเดิมของลูกค้า
+ */
+router.post("/link", verifyToken, requireMaster, async (req, res) => {
+  try {
+    const target = await Customer.findById(clean(req.body.customerId));
+    if (!target) return res.status(404).json({ message: "ไม่พบลูกค้าในทะเบียน" });
+    const pairs = (Array.isArray(req.body.pairs) ? req.body.pairs : [req.body]).map((p) => ({ company: clean(p.company), site: clean(p.site) })).filter((p) => p.site);
+    if (!pairs.length) return res.status(400).json({ message: "ต้องระบุชื่อโครงการ" });
+    const to = { company: target.cCompany || "", site: target.cSite };
+    const total = { events: 0, dispatch: 0, expenses: 0, purchase: 0 };
+    for (const p of pairs) {
+      const r = await registry.renameEverywhere(p, to, target._id);
+      Object.keys(total).forEach((k) => { total[k] += r[k]; });
+      registry.addAlias(target, p.company, p.site);
+    }
+    await target.save();
+    registry.invalidate();
+    res.json({ customer: target, moved: total });
+  } catch (err) {
+    console.error("❌ ผูกชื่อกับลูกค้าไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ผูกชื่อกับลูกค้าไม่สำเร็จ" });
+  }
+});
+
+/** POST /api/customer/adopt { pairs:[{company, site}] } — เพิ่มชื่อที่ใช้ในงานเข้าทะเบียนเป็นลูกค้าใหม่ (ตามที่พิมพ์) */
+router.post("/adopt", verifyToken, requireMaster, async (req, res) => {
+  try {
+    const pairs = (Array.isArray(req.body.pairs) ? req.body.pairs : [req.body]).map((p) => ({ company: clean(p.company), site: clean(p.site) })).filter((p) => p.site && p.site !== "-");
+    if (!pairs.length) return res.status(400).json({ message: "ต้องระบุชื่อโครงการ" });
+    const created = [];
+    for (const p of pairs) {
+      await Customer.updateOne(
+        { cCompany: p.company, cSite: p.site },
+        { $setOnInsert: { cCompany: p.company, cSite: p.site, userId: req.userId } },
+        { upsert: true },
+      );
+      const doc = await Customer.findOne({ cCompany: p.company, cSite: p.site }).lean();
+      await registry.renameEverywhere(p, p, doc._id);
+      created.push(doc);
+    }
+    registry.invalidate();
+    res.json({ customers: created });
+  } catch (err) {
+    console.error("❌ เพิ่มลูกค้าเข้าทะเบียนไม่สำเร็จ:", err);
+    res.status(500).json({ message: "เพิ่มลูกค้าเข้าทะเบียนไม่สำเร็จ" });
+  }
+});
+
+/** POST /api/customer/not-duplicate { ids[] } — ยืนยันว่ารายชื่อเหล่านี้ "คนละราย" (ไม่ต้องเตือนว่าอาจซ้ำอีก) */
+router.post("/not-duplicate", verifyToken, requireMaster, async (req, res) => {
+  try {
+    const ids = [...new Set((req.body.ids || []).map(clean))].filter(Boolean);
+    if (ids.length < 2) return res.status(400).json({ message: "ต้องเลือกอย่างน้อย 2 รายการ" });
+    await Promise.all(ids.map((id) => Customer.updateOne({ _id: id }, { $addToSet: { notSame: { $each: ids.filter((x) => x !== id) } } })));
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("❌ บันทึก 'คนละราย' ไม่สำเร็จ:", err);
+    res.status(500).json({ message: "บันทึกไม่สำเร็จ" });
+  }
+});
+
+/** POST /api/customer/sync — ผูกงานทั้งหมดกับทะเบียนเดี๋ยวนี้ (ปกติรันเองตอนบูตและทุกคืน) */
+router.post("/sync", verifyToken, requireMaster, async (req, res) => {
+  try {
+    res.json({ result: await registry.syncAllEvents() });
+  } catch (err) {
+    console.error("❌ ซิงก์ทะเบียนลูกค้าไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ซิงก์ทะเบียนลูกค้าไม่สำเร็จ" });
   }
 });
 
@@ -173,6 +419,13 @@ router.post(
 
       const { cCompany, cSite,  cEmail, cName, address, tel, tax } = req.body;
 
+      // ✅ (10 ธ.ค. 2569 เฟส 2) กันรายชื่อซ้ำที่พิมพ์ต่างกัน — ชื่อที่เทียบแล้วตรงกับลูกค้าเดิม (หรือชื่อเดิมที่เคยรวมไว้) ไม่สร้างแถวใหม่
+      const dup = await registry.resolve(cCompany, cSite);
+      if (dup) {
+        const name = [dup.customer.cCompany, dup.customer.cSite].filter(Boolean).join(" · ");
+        return res.status(409).json({ message: `มีลูกค้ารายนี้อยู่แล้ว: ${name}`, customer: dup.customer, how: dup.how });
+      }
+
       const imageUrl = req.imageUrl;
 
       const customer = new Customer({
@@ -187,6 +440,9 @@ router.post(
         userId,
       });
       const newCustomer = await customer.save({});
+      registry.invalidate();
+      // งานที่พิมพ์ชื่อนี้ไว้ก่อนแล้ว → ผูกกับแถวใหม่ทันที
+      registry.renameEverywhere({ company: clean(cCompany), site: clean(cSite) }, { company: clean(cCompany), site: clean(cSite) }, newCustomer._id).catch(() => {});
 
       res
         .status(201)
@@ -220,9 +476,12 @@ router.put(
 
       // ✅ ตอนนี้ทุก role เห็นลูกค้า/โครงการของทุกคนแล้ว (จาก GET /) จึงต้องเช็คสิทธิ์แก้ไขตรงนี้เพิ่ม
       // ไม่งั้นใครก็แก้ไขข้อมูลของคนอื่นได้หมดแค่รู้ id (เดิมไม่มีการเช็คเลย)
-      if (existingCustomer.userId !== req.userId && !can(req.user, "manageAll")) {
+      // 🐛 เดิมเทียบ ObjectId กับ string ตรงๆ (!==) ซึ่งไม่เท่ากันเสมอ — เจ้าของแถวเองก็แก้ไม่ได้
+      // ✅ ผู้ดูแลข้อมูลหลัก (manageMasterData) แก้ได้ทุกแถว — ตรงกับสิทธิ์ของหน้าทะเบียนลูกค้า
+      if (String(existingCustomer.userId || "") !== String(req.userId || "") && !can(req.user, "manageAll") && !can(req.user, "manageMasterData")) {
         return res.status(403).send("Unauthorized to edit this customer.");
       }
+      const oldName = { company: existingCustomer.cCompany || "", site: existingCustomer.cSite };
 
       const { cCompany, cSite, cEmail, cName,  address, tel, tax} = req.body;
 
@@ -240,11 +499,21 @@ router.put(
         imageUrl,
       };
 
-      await Customer.findOneAndUpdate({ _id: id }, newCustomer, {
+      const saved = await Customer.findOneAndUpdate({ _id: id }, newCustomer, {
         new: true,
       }).exec();
 
-      res.status(200).send("Product updated successfully");
+      // ✅ (10 ธ.ค. 2569 เฟส 2) เปลี่ยนชื่อในทะเบียน → ทุกงาน/ใบแจ้งงาน/ใบเบิก/ใบขอซื้อที่ใช้ชื่อเดิมเปลี่ยนตาม
+      //    เดิมแก้ชื่อในทะเบียนแล้วงานเก่ายังเป็นชื่อเดิม = หลุดจากลูกค้ารายนี้ทันที (ภาพรวมลูกค้า/พิกัด/ผู้ติดต่อไม่ขึ้น)
+      let moved = null;
+      if (saved && (clean(saved.cCompany) !== clean(oldName.company) || clean(saved.cSite) !== clean(oldName.site))) {
+        moved = await registry.renameEverywhere(oldName, { company: saved.cCompany || "", site: saved.cSite }, saved._id);
+        registry.addAlias(saved, oldName.company, oldName.site);
+        await saved.save();
+      }
+      registry.invalidate();
+
+      res.status(200).json({ message: "Product updated successfully", moved });
     } catch (err) {
       if (err.code === 11000) {
         return res.status(409).send("มีโครงการนี้อยู่แล้ว");
@@ -265,7 +534,7 @@ router.delete("/:id", verifyToken, async (req, res) => {
     }
 
     // Check if the authenticated user is the owner of the file or an admin
-    if (customerToDelete.userId !== req.userId && !can(req.user, "manageAll")) {
+    if (String(customerToDelete.userId || "") !== String(req.userId || "") && !can(req.user, "manageAll") && !can(req.user, "manageMasterData")) {
       return res.status(403).send("Unauthorized to delete this file.");
     }
 
@@ -274,6 +543,8 @@ router.delete("/:id", verifyToken, async (req, res) => {
 
     // Delete file from database
     await Customer.findByIdAndDelete(id);
+    await Events_unlinkCustomer(id, null);
+    registry.invalidate();
 
     res.status(200).send("Product deleted successfully");
   } catch (err) {

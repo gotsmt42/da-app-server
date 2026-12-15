@@ -334,6 +334,11 @@ const expenseSchema = new mongoose.Schema(
      * ยอดหัก/บวกของใบค่าจ้าง — คำนวณที่ server เสมอ (ดู contractorMoney ใน routes/expenses.js)
      *   ค่าจ้างงวดนี้ (total) + VAT − หัก ณ ที่จ่าย (คิดจากยอดก่อน VAT) − หักเงินมัดจำ/เบิกล่วงหน้า = difference
      */
+    /** 🧾 (14 ธ.ค. 2569) หนังสือรับรองหัก ณ ที่จ่าย (50 ทวิ) ที่ออกจากใบนี้ — ตั้ง/ล้างโดย routes/tax.js เท่านั้น */
+    whtCert: {
+      id: { type: String, default: "" },
+      docNumber: { type: String, default: "" },
+    },
     deductions: {
       vatRate: { type: Number, default: 0 },
       vat: { type: Number, default: 0 },

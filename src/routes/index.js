@@ -14,6 +14,16 @@ const systemTypeRouter = require("./systemType");
 // ไม่ใช่ฝั่งเบราว์เซอร์ ที่ src/models/DocCounter.js
 const docNumberRouter = require("./docNumber");
 const issuedDocumentRouter = require("./issuedDocument");
+// ✅ (10 ธ.ค. 2569 เฟส 3) ใบแจ้งหนี้/ใบกำกับภาษี/ใบเสร็จ ที่ออกจากระบบ + รายงานลูกหนี้
+const financeDocsRouter = require("./financeDocs");
+// ✅ (10 ธ.ค. 2569) เมนูเอกสารขาย — ใบเสนอราคา · ใบแจ้งหนี้ · ใบกำกับภาษี · ใบเสร็จ · ขายเงินสด · ใบลดหนี้ · ใบเพิ่มหนี้
+const salesDocsRouter = require("./salesDocs");
+// ✅ (10 ธ.ค. 2569) ทะเบียนสินค้า / บริการ ของเอกสารขาย
+const salesItemsRouter = require("./salesItems");
+const taxRouter = require("./tax"); // 🧾 (14 ธ.ค. 2569) 50 ทวิ · ภ.ง.ด.3/53 · ภาษีซื้อ
+const tasksRouter = require("./tasks"); // ⏰ (15 ธ.ค. 2569) ศูนย์งาน — เตือนคนที่ใบของฉันค้างอยู่
+const commentsRouter = require("./comments"); // 💬 (14 ธ.ค. 2569 ERP เฟส 5) ความคิดเห็น · @กล่าวถึง · ไทม์ไลน์
+const sellerCompaniesRouter = require("./sellerCompanies");
 // ✅ ฝ่ายขาย (ท่อขาย + ปฏิทินนัดหมาย) — คอลเลกชันของตัวเอง ไม่แตะ CalendarEvent เลย
 // ✅ ใบมอบหมายงานข้ามแผนก — แทน workOrder เดิมที่ไม่เคยถูกใช้จริง (0 document) และโครงไม่ตรงโจทย์
 // (บังคับ eventId · ผู้รับคนเดียว · ไม่มีแผนก · ความคืบหน้าเป็นก้อนเดียวแยกรายคนไม่ได้)
@@ -27,6 +37,7 @@ const stockRouter = require("./stock");
 const signaturesRouter = require("./signatures");
 // ✅ อัปเดตหน้าจอแบบเรียลไทม์ — ช่องสัญญาณ + ตัวประกาศหลังข้อมูลเปลี่ยน (services/realtime.js)
 const realtimeRouter = require("./realtime");
+const leaveRouter = require("./leave");
 // ✅ ตั้งค่าองค์กร (โลโก้/ข้อมูลบริษัท/ค่าตั้งต้นเอกสาร) — ผู้ใช้ขอให้แก้เองได้จากหน้าตั้งค่า
 const settingsRouter = require("./settings");
 const searchRouter = require("./search");
@@ -66,10 +77,19 @@ router.use("/jobtype", jobTypeRouter);
 router.use("/systemtype", systemTypeRouter);
 router.use("/doc-number", docNumberRouter);
 router.use("/issued-documents", issuedDocumentRouter);
+router.use("/finance-docs", financeDocsRouter);
+router.use("/sales-docs", salesDocsRouter);
+router.use("/sales-items", salesItemsRouter);
+router.use("/tax", taxRouter);
+router.use("/comments", commentsRouter);
+router.use("/tasks", tasksRouter);
+router.use("/seller-companies", sellerCompaniesRouter);
 router.use("/dispatch", dispatchRouter);
 router.use("/expenses", expensesRouter);
 // ✅ ใบขออนุมัติ OT (ผู้ใช้สั่ง 28 ก.ย. 2569) — สิทธิ์ชุดเดียวกับระบบเบิก ดู routes/ot.js
 router.use("/ot", otRouter);
+// ✅ ระบบลางาน (เฟส 4 · 10 ธ.ค. 2569) — ใบลา · วันลาคงเหลือ · ปฏิทินการลา · คนแทนในงาน ดู routes/leave.js
+router.use("/leave", leaveRouter);
 // ✅ ใบขอซื้อสินค้า PR (ผู้ใช้สั่ง 2 ต.ค. 2569) — ดู routes/purchase.js
 router.use("/purchase", purchaseRouter);
 // ✅ สต๊อก · ทรัพย์สินแผนก (ผู้ใช้สั่ง 27 ต.ค. 2569) — ดู routes/stock.js

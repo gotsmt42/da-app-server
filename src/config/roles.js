@@ -278,6 +278,12 @@ const CAPABILITIES = {
    */
   // ✅ ผู้ใช้สั่ง: "เซลไม่ต้อง ให้แก้และดูอะไรได้ในตั้งค่า" — เหลือ Super Admin เท่านั้นเหมือน manageWebsite
   viewLeads: [ROLES.DIRECTOR, ROLES.MANAGER],
+  /**
+   * ✅ (10 ธ.ค. 2569 เฟส 4 ระบบลางาน) อนุมัติ/ไม่อนุมัติใบลา · ยื่นแทนพนักงาน · ตั้งโควตาวันลา (บริษัท/รายคน)
+   * ⚠️ ทุกคนยื่นใบลาของตัวเองได้เสมอ (ไม่ต้องมีสิทธิ์) · อนุมัติใบของตัวเองได้เฉพาะ approveOwnExpense
+   * ⚠️ คนจัดตาราง (viewAllJobs) เห็นทุกใบแบบดูอย่างเดียว · เปลี่ยนคนแทนในงาน = editAnyJob/assignDispatch
+   */
+  approveLeave: [ROLES.DIRECTOR, ROLES.MANAGER],
 };
 
 /**
@@ -408,6 +414,7 @@ const EDITABLE_CAPABILITIES = [
   "viewAllExpenses",
   "manageWebsite",
   "viewLeads",
+  "approveLeave",
 ];
 
 /**

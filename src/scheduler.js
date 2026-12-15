@@ -4,6 +4,7 @@ const {
   checkAndNotifyOverdueContracts,
   checkAndNotifyExpiringContracts,
   checkAndNotifyOverdueInvoices,
+  checkAndNotifyInvoicesDueSoon,
   checkAndNotifyUnackedJobs,
   checkAndNotifyStalledIntake,
   checkAndNotifyUnconfirmedJobs,
@@ -62,6 +63,8 @@ const NOTIFY_SLOTS = [
     tasks: [
       { name: "ใบเสนอราคาค้าง (ทุกจันทร์)", task: checkAndNotifyStaleQuotations },
       { name: "ใบวางบิลเลยกำหนด (ทุกจันทร์)", task: checkAndNotifyOverdueInvoices },
+      // ✅ (10 ธ.ค. 2569 เฟส 3) เตือนก่อนครบกำหนดชำระ 3 วัน (ทุกวัน) — ผู้รับผิดชอบงาน + สรุปให้หัวหน้า
+      { name: "ใบวางบิลใกล้ครบกำหนด", task: checkAndNotifyInvoicesDueSoon },
     ],
   },
 ];
@@ -78,6 +81,10 @@ function startSchedulers() {
   // ✅ ตอนบูต: เริ่มนับติดตามใบเสนอราคาที่เข้าเงื่อนไขแล้ว (ข้อมูลเดิมก่อนตัดขั้นตอน "ส่งลูกค้า") — ดู services/quotationAutoStart.js
   setTimeout(() => require("./services/quotationAutoStart").syncQuotationStartSafe()
     .then((n) => n && console.log(`📄 เริ่มนับติดตามใบเสนอราคาอัตโนมัติ ${n} งาน`)), 20 * 1000);
+  // ✅ (10 ธ.ค. 2569 เฟส 2) ผูกงานทั้งหมดกับทะเบียนลูกค้า — ตอนบูต (หลัง 40 วินาที) และทุกคืนตี 2 (เงียบ ไม่แจ้งเตือนใคร)
+  setTimeout(() => require("./services/customerRegistry").syncAllEventsSafe()
+    .then((r) => r && (r.linked || r.renamed || r.unlinked) && console.log(`🏢 ซิงก์ทะเบียนลูกค้า: ผูก ${r.linked} · ปรับชื่อ ${r.renamed} · ปลด ${r.unlinked} งาน`)), 40 * 1000);
+  scheduleDaily({ hour: 2, minute: 0, name: "ซิงก์ทะเบียนลูกค้า", task: () => require("./services/customerRegistry").syncAllEventsSafe(), catchUpOnBoot: false });
   dailyPlan().forEach(({ slot, name, task, hour, minute }, i) => scheduleDaily({
     hour, minute, name: `${slot} · ${name}`, task,
     // ⚠️ ตามเก็บตอนบูตก็เว้นระยะเหมือนกัน (ทีละ 2 นาที) — ไม่งั้นเซิร์ฟเวอร์ที่ดับคร่อมเวลา พอขึ้นมาจะยิงทุกเรื่องพร้อมกัน

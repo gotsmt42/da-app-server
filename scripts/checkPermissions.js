@@ -61,6 +61,8 @@ const EXPECTED = {
   //    (Super Admin ไม่ผ่านอัตโนมัติแล้ว — snapshot เดิมยังเป็นค่าว่าง ทำให้ npm test ตกมาตั้งแต่ตอนนั้น)
   manageWebsite: ["manager", "director"],
   viewLeads: ["manager", "director"],
+  // ✅ ระบบลางาน (10 ธ.ค. 2569) — อนุมัติใบลา · ยื่นแทน · ตั้งโควตา (ทุกคนยื่นของตัวเองได้โดยไม่ต้องมีสิทธิ์)
+  approveLeave: ["manager", "director"],
 };
 
 const FRONTEND_ROLES_FILE = path.resolve(

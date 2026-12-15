@@ -28,6 +28,7 @@ const verifyToken = require("../middleware/auth");
 const { can, titleOf, departmentOf, DEPARTMENT, DEPARTMENT_LABEL, effectiveCapabilities } = require("../config/roles");
 const { sendPushToUsers, sendPushToRoles } = require("../services/PushNotify");
 const { sealFor, imagesFor } = require("../services/signatureSeal");
+const { capHolders, eligible } = require("../utils/waitingMine");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
@@ -118,7 +119,9 @@ router.get("/summary", verifyToken, async (req, res) => {
       StockRequest.countDocuments({ "requester.userId": me, status: "issued", "lines.kind": "asset" }),
       StockRequest.countDocuments({ "requester.userId": me, status: "pending" }),
     ]);
-    res.json({ pending, pendingReturns, low: lowItems, myLoans, myPending, badge: canManage(req) ? pending + pendingReturns : 0 });
+    // ✅ (15 ธ.ค. 2569) ศูนย์งาน "รอใคร" — ชื่อผู้ดูแลคลังที่อนุมัติใบเบิกของฉันได้
+    const myPendingWho = myPending ? eligible(await capHolders("manageStock").catch(() => []), { ownerId: me }) : [];
+    res.json({ pending, pendingReturns, low: lowItems, myLoans, myPending, myPendingWho, badge: canManage(req) ? pending + pendingReturns : 0 });
   } catch (err) {
     console.error("❌ stock summary:", err.message);
     res.status(500).json({ message: "โหลดสรุปสต๊อกไม่สำเร็จ" });

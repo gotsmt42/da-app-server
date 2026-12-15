@@ -21,6 +21,19 @@ const customerSchema = new mongoose.Schema(
     imageUrl: { type: String, default: "asset/image/userDefault-1.jpg" },
 
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, // เพิ่มฟิลด์ userId และระบุ ref เป็น "User"
+
+    /**
+     * ✅ (10 ธ.ค. 2569 เฟส 2 ข้อมูลลูกค้าชุดเดียว) ชื่อเดิม/ชื่อที่พิมพ์ต่างกันที่ถูกรวมเข้าแถวนี้แล้ว
+     * งานใหม่ที่พิมพ์ชื่อแบบเดิมมาอีก จะถูกเปลี่ยนเป็นชื่อหลักของแถวนี้ให้อัตโนมัติ (ดู services/customerRegistry.js)
+     */
+    aliases: { type: [{ _id: false, company: { type: String, default: "" }, site: { type: String, default: "" } }], default: [] },
+    /** id ของลูกค้าที่แอดมินยืนยันแล้วว่า "ไม่ใช่รายเดียวกัน" (ชื่อโครงการเหมือนกันแต่คนละที่) — ไม่ต้องเตือนซ้ำ */
+    notSame: { type: [String], default: [] },
+    /** ประวัติการรวมรายชื่อ — ใคร รวมอะไรเข้ามา เมื่อไร (ตรวจย้อนหลังได้) */
+    mergeLog: {
+      type: [{ _id: false, company: String, site: String, at: { type: Date, default: Date.now }, byUserId: String, byName: String, jobs: Number }],
+      default: [],
+    },
   },
   { timestamps: true }
 );

@@ -779,9 +779,10 @@ module.exports = (router) => {
       let splitAfter = null;
       const action = String(body.action || "");
       if (action) {
-        const hasFiles = (anchor.quotationFiles || []).length > 0;
+        // 🔗 (11 ธ.ค. 2569) ใบเสนอราคาจากระบบ (เอกสารขาย) ที่ผูกงาน = มีใบแล้ว เทียบเท่าแนบไฟล์
+        const hasFiles = (anchor.quotationFiles || []).length > 0 || Boolean(anchor.quotationLinked);
         if (action === "send") {
-          if (!hasFiles) return res.status(409).json({ message: "ต้องแนบไฟล์ใบเสนอราคาก่อนบันทึกว่าส่งลูกค้าแล้ว" });
+          if (!hasFiles) return res.status(409).json({ message: "ต้องแนบไฟล์ใบเสนอราคา หรือผูกใบเสนอราคาจากเอกสารขาย ก่อนบันทึกว่าส่งลูกค้าแล้ว" });
           Object.assign($set, {
             quotationStatus: "sent", quotationSentAt: parseDay(body.sentAt, true) || now,
             quotationDecisionAt: null, quotationDecisionBy: null, quotationDecisionNote: "", quotationPoNo: "",
@@ -886,7 +887,7 @@ module.exports = (router) => {
           const groupFilter = anchor.jobGroupId ? { jobGroupId: anchor.jobGroupId } : { _id: anchor._id };
           const sessions = await CalendarEvent.find(groupFilter).select("quotationFiles").lean();
           const oldFiles = sessions.flatMap((s) => s.quotationFiles || []).filter((f) => !f.supersededAt);
-          if (!oldFiles.length) return res.status(409).json({ message: "ไม่พบไฟล์ใบเสนอราคาฉบับปัจจุบัน" });
+          if (!oldFiles.length && !anchor.quotationLinked) return res.status(409).json({ message: "ไม่พบไฟล์ใบเสนอราคาฉบับปัจจุบัน" });
           pushHistory = {
             rev, quotationNo: anchor.quotationNo || "", amount: anchor.quotationAmount ?? null,
             quotationDate: anchor.quotationDate || null, sentAt: anchor.quotationSentAt || null, status: st,
@@ -949,6 +950,14 @@ module.exports = (router) => {
       }
       // แก้ผล (reset) แล้วใบที่มีไฟล์อยู่ → เริ่มนับติดตามต่อทันที (กลับไป "รอลูกค้าตอบ") ไม่ค้างที่ "กำลังเริ่มนับ"
       if (action === "reset") await require("../../services/quotationAutoStart").syncQuotationStartSafe({ ids: [anchor._id] });
+      // 🔗 ผลที่บันทึกที่นี่ → ใบเสนอราคาในเอกสารขายของงาน (อนุมัติ/ปฏิเสธ/ย้อนกลับ) ให้ตรงกันทั้งสองฝั่ง
+      const decided = $set.quotationStatus;
+      if (anchor.quotationLinked && (action === "reset" || ((decided === "approved" || decided === "rejected") && ["approve", "reject", "approveRequest"].includes(action)))) {
+        try {
+          await require("../../services/jobLinkSync").pushDecision(anchor._id, action === "reset" ? "reset" : decided === "approved" ? "approve" : "reject", { by: actorName, approvedNos: $set.quotationApprovedNos || [] });
+          await require("../../services/jobLinkSync").syncSafe(anchor._id);
+        } catch (e) { console.error("❌ อัปเดตใบเสนอราคาในเอกสารขายไม่สำเร็จ:", e?.message); }
+      }
       if (pushAfter) Promise.resolve().then(pushAfter).catch((e) => console.error("❌ Push (quotation decision):", e?.message));
       const event = await CalendarEvent.findById(anchor._id).lean();
       res.json({ event });

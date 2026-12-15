@@ -25,6 +25,7 @@ const OrgSetting = require("../models/OrgSetting");
 const CalendarEvent = require("../models/Events");
 const DocCounter = require("../models/DocCounter");
 const verifyToken = require("../middleware/auth");
+const { waitingMine, WAIT_CAP } = require("../utils/waitingMine");
 const { can, titleOf, rankFilter, effectiveCapabilities, CAPABILITIES } = require("../config/roles");
 const { sendPushToUsers } = require("../services/PushNotify");
 const holidaysData = require("../../data/thai-holidays-2026-2028.json");
@@ -344,7 +345,9 @@ router.get("/summary", verifyToken, async (req, res) => {
         ? OtRequest.countDocuments({ ...notMine, status: "reviewed", ...(can(req.user, "approveOwnReview") ? {} : { "reviewedBy.userId": { $ne: uid } }) })
         : 0,
     ]);
-    res.json({ pending, reviewing, approved, rejectedMine, inbox: inboxPending + inboxReviewing });
+    // ✅ ใบ OT ของฉันที่รอคนอื่น (ตรวจสอบ/อนุมัติ) — แถว "รอใคร" ในศูนย์งาน
+    const waiting = await waitingMine(OtRequest, uid, ["pending", "reviewed"], {}, { capOf: (r) => WAIT_CAP.ot[r.status] });
+    res.json({ pending, reviewing, approved, rejectedMine, inbox: inboxPending + inboxReviewing, waitingMine: waiting });
   } catch (err) {
     console.error("❌ สรุป OT ไม่สำเร็จ:", err);
     res.status(500).json({ message: "ดึงสรุปไม่สำเร็จ" });

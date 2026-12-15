@@ -582,6 +582,58 @@ async function checkAndNotifyOverdueInvoices() {
 }
 
 /**
+ * ✅ (10 ธ.ค. 2569 เฟส 3 วงจรรับเงิน) ใบวางบิลที่ "จะครบกำหนดชำระภายใน 3 วัน" และยังรับเงินไม่ครบ
+ *    เตือนก่อนเลยกำหนด (เดิมรู้ตัวตอนเลยแล้วเท่านั้น สัปดาห์ละครั้ง) — ผู้รับผิดชอบงานได้รายงานของตัวเอง ·
+ *    หัวหน้า/ผู้จัดการได้สรุปรวม · ไม่ซ้ำวันละครั้งต่อเรื่องต่อคน (NotifyLog)
+ */
+const DUE_SOON_DAYS = 3;
+async function checkAndNotifyInvoicesDueSoon() {
+  try {
+    const now = new Date();
+    const until = new Date(now.getTime() + DUE_SOON_DAYS * 86400000);
+    const events = await CalendarEvent.find({ "billing.dueAt": { $gte: now, $lte: until } })
+      .select("company site title billing responsiblePersonId resPerson userId")
+      .lean();
+    const soon = events.map((e) => ({ e, st: billingStatus(e.billing, now) })).filter(({ st }) => ["unpaid", "partial"].includes(st.state) && st.outstanding > 0);
+    if (!soon.length) return;
+    const daysLeft = (e) => Math.max(0, Math.ceil((new Date(e.billing.dueAt) - now) / 86400000));
+    const byUser = new Map();
+    soon.forEach(({ e, st }) => {
+      [e.responsiblePersonId, e.resPerson, e.userId && String(e.userId)].filter(Boolean).map(String).forEach((uid) => {
+        if (!byUser.has(uid)) byUser.set(uid, []);
+        if (!byUser.get(uid).some((x) => String(x.e._id) === String(e._id))) byUser.get(uid).push({ e, st });
+      });
+    });
+    for (const [uid, list] of byUser) {
+      // eslint-disable-next-line no-await-in-loop -- ทีละคน กันส่งพร้อมกันเป็นร้อย
+      if (!(await NotifyLog.claimOncePerDay("invoice-due-soon", "mine", uid))) continue;
+      const first = list[0];
+      const sum = list.reduce((s, x) => s + x.st.outstanding, 0);
+      // eslint-disable-next-line no-await-in-loop
+      await sendPushToUsers([uid], {
+        title: `⏰ ใบวางบิลใกล้ครบกำหนดชำระ ${list.length} ใบ`,
+        body: `${first.e.company || first.e.site || "ลูกค้า"}${first.e.billing.invoiceNo ? ` · ${first.e.billing.invoiceNo}` : ""} · อีก ${daysLeft(first.e)} วัน
+ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท — แจ้งลูกค้าล่วงหน้า`,
+        url: list.length === 1 ? `/billing?jobId=${first.e._id}` : "/billing?status=unpaid",
+        tag: "invoice-due-soon",
+      });
+    }
+    if (await NotifyLog.claimOncePerDay("invoice-due-soon", "broadcast", "admin+manager")) {
+      const sum = soon.reduce((s, x) => s + x.st.outstanding, 0);
+      await sendPushToRoles(SUPERVISOR_ROLES, {
+        title: `⏰ ใบวางบิลครบกำหนดภายใน ${DUE_SOON_DAYS} วัน ${soon.length} ใบ`,
+        body: `ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท
+แตะเพื่อดูรายงานลูกหนี้`,
+        url: "/finance?tab=ar",
+        tag: "invoice-due-soon-summary",
+      });
+    }
+  } catch (err) {
+    console.error("❌ Invoice due-soon reminder error:", err);
+  }
+}
+
+/**
  * ✅ (9 ต.ค. 2569) ขั้นตอนทำงานมาตรฐาน ขั้น 4 — งานพรุ่งนี้ที่ช่างยังไม่กด "รับทราบงาน"
  *   ช่างที่ได้รับมอบหมาย: เตือนให้กดรับทราบงาน · ผู้จัดคิว (assignDispatch): สรุปว่างานไหนยังไม่มีใครรับ
  */
@@ -782,4 +834,5 @@ module.exports = {
   checkAndNotifyOverdueContracts,
   checkAndNotifyExpiringContracts,
   checkAndNotifyOverdueInvoices,
+  checkAndNotifyInvoicesDueSoon,
 };

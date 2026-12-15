@@ -20,6 +20,7 @@ const User = require("../models/User");
 const CalendarEvent = require("../models/Events");
 const DocCounter = require("../models/DocCounter");
 const verifyToken = require("../middleware/auth");
+const { waitingMine, WAIT_CAP } = require("../utils/waitingMine");
 const { can, titleOf, rankFilter, effectiveCapabilities, CAPABILITIES, departmentOf, DEPARTMENT_LABEL } = require("../config/roles");
 const { cloudinary } = require("../config/cloudinary");
 const { fileFilter, limits } = require("../config/upload");
@@ -201,7 +202,9 @@ router.get("/summary", verifyToken, async (req, res) => {
         : 0,
     ]);
     const inboxOrder = canPurchase(req) ? toOrder : 0;
-    res.json({ pending, reviewing, toOrder, toReceive, rejectedMine, inbox: inboxReview + inboxApprove + inboxOrder });
+    // ✅ ใบขอซื้อของฉันที่รอคนอื่น (ตรวจสอบ/อนุมัติ/สั่งซื้อ/รอของ) — แถว "รอใคร" ในศูนย์งาน
+    const waiting = await waitingMine(PurchaseRequest, uid, ["pending", "reviewed", "approved", "ordered", "partial"], {}, { capOf: (r) => WAIT_CAP.purchase[r.status] });
+    res.json({ pending, reviewing, toOrder, toReceive, rejectedMine, inbox: inboxReview + inboxApprove + inboxOrder, waitingMine: waiting });
   } catch (err) {
     console.error("❌ สรุป PR ไม่สำเร็จ:", err);
     res.status(500).json({ message: "ดึงสรุปไม่สำเร็จ" });
