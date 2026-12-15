@@ -83,19 +83,50 @@ async function allCompanies() {
 }
 
 /** มีบริษัทอย่างน้อย 1 แห่งเสมอ — ครั้งแรกสร้างจากข้อมูลองค์กรเดิม (บริษัทหลัก + ตัวนับเลขที่ชุดเดิม) */
-async function ensureCompanies() {
+// 🐛 (15 ธ.ค. 2569 ผู้ใช้: "ทำไมขึ้นซ้ำ") หน้าเอกสารขายเปิดครั้งแรกยิงรายการบริษัทพร้อมกันหลายคำขอ ทุกคำขอเห็น "ยังไม่มี"
+//    แล้วต่างคนต่างสร้างบริษัทหลักจากข้อมูลองค์กร → ได้ 2 ใบเหมือนกัน (ไม่มี unique index ให้ catch จับ)
+//    แก้: (1) ทำครั้งเดียวต่อเวลา (คำขอที่มาพร้อมกันรอผลเดียวกัน) · (2) upsert ด้วยคีย์ legacyNumbering + unique index ใน model
+//         (3) ข้อมูลที่ซ้ำไปแล้ว รวมเหลือใบเดียว (dedupeLegacy) — ย้ายเอกสารที่อ้างใบซ้ำมาที่ใบที่เก็บไว้
+let ensuring = null;
+let deduped = false;
+function ensureCompanies() {
+  if (!ensuring) ensuring = ensureCompaniesOnce().finally(() => { ensuring = null; });
+  return ensuring;
+}
+async function ensureCompaniesOnce() {
+  if (!deduped) { deduped = true; try { await dedupeLegacy(); } catch (e) { console.error("❌ รวมหัวกระดาษบริษัทที่ซ้ำไม่สำเร็จ:", e.message); } }
   if ((await allCompanies()).length) return;
   invalidateCompanies();
   if (await SellerCompany.exists({})) return;
   let s = {};
   try { s = (await require("../models/OrgSetting").current()) || {}; } catch { /* ใช้ค่าว่าง */ }
   try {
-    await SellerCompany.create({
+    await SellerCompany.updateOne({ legacyNumbering: true }, { $setOnInsert: {
       nameTh: s.nameTh || "บริษัทของคุณ", nameEn: s.nameEn || "", address: s.address || "", taxId: s.taxId || "",
-      phone: s.tel || "", email: s.email || "", website: s.website || "", logoUrl: "", isDefault: true, legacyNumbering: true,
-    });
-  } catch { /* สร้างพร้อมกันสองคำขอ — ไม่เป็นไร */ }
+      phone: s.tel || "", email: s.email || "", website: s.website || "", logoUrl: "", isDefault: true, legacyNumbering: true, active: true,
+    } }, { upsert: true });
+  } catch { /* อีกเครื่องสร้างไปพร้อมกัน (unique index กันไว้) — ไม่เป็นไร */ }
   invalidateCompanies();
+}
+
+/** บริษัทหลักชุดเดิม (legacyNumbering) ที่ถูกสร้างซ้ำ → เหลือใบเดียว
+ *  เก็บใบที่ผู้ใช้แก้แล้ว (มีโลโก้/มีคนแก้) ไม่งั้นใบเก่าสุด · เอกสารขาย / 50 ทวิ / ภาษีซื้อที่อ้างใบซ้ำ ย้ายมาอ้างใบที่เก็บ */
+async function dedupeLegacy() {
+  const rows = await SellerCompany.find({ legacyNumbering: true }).sort({ createdAt: 1 }).lean();
+  if (rows.length < 2) return;
+  const keep = rows.find((r) => r.logoUrl || r.updatedBy?.userId) || rows[0];
+  const drop = rows.filter((r) => String(r._id) !== String(keep._id)).map((r) => r._id);
+  const set = { companyId: keep._id };
+  await SalesDoc.updateMany({ "seller.companyId": { $in: drop } }, { $set: { "seller.companyId": set.companyId } });
+  await require("../models/WhtCertificate").updateMany({ "payer.companyId": { $in: drop } }, { $set: { "payer.companyId": set.companyId } });
+  await require("../models/PurchaseVat").updateMany({ "buyer.companyId": { $in: drop } }, { $set: { "buyer.companyId": set.companyId } });
+  await SellerCompany.deleteMany({ _id: { $in: drop } });
+  if (rows.some((r) => r.isDefault) && !(await SellerCompany.exists({ isDefault: true, active: true }))) {
+    await SellerCompany.updateOne({ _id: keep._id }, { $set: { isDefault: true, active: true } });
+  }
+  invalidateCompanies();
+  try { await SellerCompany.createIndexes(); } catch { /* สร้าง index ไม่ได้ก็ยังมีตัวกันในโปรเซสอยู่ */ }
+  console.log(`🧹 รวมหัวกระดาษบริษัทหลักที่ซ้ำ ${rows.length} → 1`);
 }
 
 /** บริษัทตาม id (ที่ยังใช้งาน) · ไม่พบ/ไม่ระบุ = บริษัทหลัก */

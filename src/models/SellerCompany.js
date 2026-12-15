@@ -36,4 +36,7 @@ const sellerCompanySchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// 🐛 (15 ธ.ค. 2569) บริษัทหลักชุดเดิมมีได้ใบเดียว — กันสร้างซ้ำตอนคำขอแรกมาพร้อมกัน (ดู ensureCompanies)
+sellerCompanySchema.index({ legacyNumbering: 1 }, { unique: true, partialFilterExpression: { legacyNumbering: true } });
+
 module.exports = mongoose.model("SellerCompany", sellerCompanySchema);
