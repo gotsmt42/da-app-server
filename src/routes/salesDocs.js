@@ -14,6 +14,7 @@
  *   POST   /api/sales-docs/:id/cancel                        ยกเลิก (เลขที่คงอยู่)
  *   POST   /api/sales-docs/:id/sign                          ลงนามอิเล็กทรอนิกส์ (ผู้กดเอง) / ถอนลายเซ็น
  *   DELETE /api/sales-docs/:id                               ลบร่าง (ยังไม่มีเลขที่เท่านั้น)
+ *   GET/POST /api/sales-docs/import-scan                     อ่านรายการจากไฟล์ใบเสนอราคา (AI) — ไม่บันทึกอะไร
  *
  * ⚠️ สิทธิ์: ผู้แก้ไขข้อมูลการเงิน (editFinance) ทำได้ทุกชนิด · ฝ่ายขาย (createSalesPlan) ทำใบเสนอราคาของตัวเองได้
  * ⚠️ ยอดคำนวณที่ server เสมอ (utils/salesDocCalc.js)
@@ -760,6 +761,26 @@ router.post("/:id/wht-cert/file", verifyToken, upload.single("file"), async (req
   } catch (err) {
     console.error("❌ แนบไฟล์ 50 ทวิไม่สำเร็จ:", err);
     res.status(500).json({ message: "อัปโหลดไม่สำเร็จ" });
+  }
+});
+
+// 📥 (15 ธ.ค. 2569 ผู้ใช้: "อัปโหลดไฟล์ใบเสนอราคา ให้ระบบตรวจ พร้อม copy รายการทั้งหมด แล้วเลือกบวก/ลดราคา % หรือบาท")
+//    อ่านอย่างเดียว (ไม่เก็บไฟล์ ไม่สร้างเอกสาร) — หน้าจอปรับราคาแล้วเปิดเป็นร่างใบเสนอราคาให้ตรวจก่อนบันทึก
+//    GET  /api/sales-docs/import-scan     เปิดใช้ได้ไหม (มีคีย์ AI)
+//    POST /api/sales-docs/import-scan     files[] (PDF/รูป ≤ 6) และ/หรือ text (ตารางจาก Excel)
+router.get("/import-scan", verifyToken, (req, res) => {
+  res.json({ enabled: canType(req, "quotation") && require("../services/QuoteItemsScan").isEnabled() });
+});
+router.post("/import-scan", verifyToken, upload.array("files", 6), async (req, res) => {
+  try {
+    if (!canType(req, "quotation")) return res.status(403).json({ message: "ไม่มีสิทธิ์สร้างใบเสนอราคา" });
+    const scan = require("../services/QuoteItemsScan");
+    if (!scan.isEnabled()) return res.status(503).json({ message: "ยังไม่ได้เปิดใช้ AI อ่านไฟล์" });
+    const result = await scan.scanQuoteItems({ files: req.files || [], text: req.body?.text || "" });
+    res.json({ result });
+  } catch (err) {
+    console.error("❌ อ่านรายการจากไฟล์ใบเสนอราคาไม่สำเร็จ:", err?.message || err);
+    res.status(err?.userMessage ? 400 : 502).json({ message: require("../services/aiFileSource").safeAiError(err) });
   }
 });
 
