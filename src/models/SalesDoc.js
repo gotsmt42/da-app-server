@@ -203,6 +203,10 @@ const salesDocSchema = new mongoose.Schema(
     decidedAt: { type: Date, default: null },     // ใบเสนอราคา: ลูกค้าอนุมัติ/ปฏิเสธเมื่อ
     cancelledAt: { type: Date, default: null },
     cancelReason: { type: String, default: "" },
+    // 📦 (15 ธ.ค. 2569) สต๊อกที่ตัดตอนออกใบกำกับภาษี/ขายเงินสด — ใช้คืนยอดตอนยกเลิก (คืนครั้งเดียว: stockReturnedAt)
+    stockPosted: { type: [{ _id: false, stockItemId: String, name: String, unit: String, dept: String, qty: Number }], default: [] },
+    stockPostedAt: { type: Date, default: null },
+    stockReturnedAt: { type: Date, default: null },
     log: { type: [{ _id: false, at: { type: Date, default: Date.now }, by: String, action: String, detail: String }], default: [] },
   },
   { timestamps: true },

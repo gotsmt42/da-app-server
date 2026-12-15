@@ -32,6 +32,7 @@ const { fileFilter, limits } = require("../config/upload");
 const SalesDoc = require("../models/SalesDoc");
 const svc = require("../services/salesDocService");
 const { round2 } = require("../utils/salesDocCalc");
+const stock = require("../services/stockPost");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
@@ -187,7 +188,15 @@ async function issuePairTax(bl, req) {
     pushLog(tax, req, "created", `ออกคู่กับ ${bl.docNumber}`);
   }
   if (validateForIssue(tax)) return null; // ไม่ควรเกิด (ตรวจที่ใบวางบิลแล้ว) — เหลือเป็นร่างให้แก้เอง
-  await issueDoc(tax, req);
+  try {
+    await issueDoc(tax, req);
+  } catch (err) {
+    // 📦 สต๊อกเพิ่งถูกตัดไปโดยใบอื่นระหว่างทาง (ตรวจแล้วตอนออกใบวางบิล) — ใบวางบิลออกไปแล้ว เก็บใบกำกับเป็นร่างให้ออกเองทีหลัง
+    if (!err.status) throw err;
+    tax.status = "draft"; tax.docNumber = "";
+    await tax.save();
+    return { docId: tax._id, docNumber: "", error: err.message };
+  }
   await tax.save();
   await svc.refreshChain(bl._id);
   return { docId: tax._id, docNumber: tax.docNumber };
@@ -219,10 +228,23 @@ async function issueDoc(doc, req) {
   if (combErr) throw Object.assign(new Error(combErr), { status: 409 });
   const regErr = await svc.vatRegBlock(doc); // บริษัทไม่ได้จด VAT → เอกสารมี VAT ออกไม่ได้
   if (regErr) throw Object.assign(new Error(regErr), { status: 409 });
+  // 📦 ใบวางบิลที่ออกคู่ใบกำกับภาษี — ตรวจสต๊อกของใบกำกับก่อน (ไม่งั้นใบวางบิลออกไปแล้วใบกำกับติดสต๊อก)
+  if (doc.docType === "invoice" && doc.pairTax && svc.hasVat(doc)) {
+    const shortErr = await stock.checkSaleStock(doc, "tax_invoice");
+    if (shortErr) throw Object.assign(new Error(shortErr), { status: 409 });
+  }
+  // 📦 (15 ธ.ค. 2569) ใบกำกับภาษี / ขายเงินสด → ตัดสต๊อกของที่ผูกคลังไว้ก่อนออกเลขที่ (ไม่พอ = 409 ไม่เสียเลขที่)
+  const taken = await stock.takeForSale(doc);
+  try {
+    // แช่แข็งหัวกระดาษล่าสุดของบริษัทที่เลือก แล้วออกเลขที่จากตัวนับของบริษัทนั้น
+    doc.seller = await svc.sellerSnapshot(doc.seller?.companyId || null);
+    doc.docNumber = await svc.nextNumber(doc.docType, doc.issueDate, doc.seller?.companyId || null);
+  } catch (err) {
+    await stock.undoTaken(taken);
+    throw err;
+  }
   bumpItemUsage(doc);
-  // แช่แข็งหัวกระดาษล่าสุดของบริษัทที่เลือก แล้วออกเลขที่จากตัวนับของบริษัทนั้น
-  doc.seller = await svc.sellerSnapshot(doc.seller?.companyId || null);
-  doc.docNumber = await svc.nextNumber(doc.docType, doc.issueDate, doc.seller?.companyId || null);
+  await stock.recordSaleMoves(doc, taken, actor(req));
   // 💰 ใบเสร็จที่ยังไม่กรอก "วันที่รับเงิน" = ยังไม่ได้รับเงินจริง → "รอเก็บเงิน" (กดบันทึกเก็บเงินทีหลัง)
   doc.status = doc.docType === "receipt" && !doc.payment?.paidAt ? "collecting" : "issued";
   doc.issuedAt = new Date();
@@ -1232,6 +1254,8 @@ router.post("/:id/cancel", verifyToken, async (req, res) => {
     doc.status = "cancelled";
     doc.cancelledAt = new Date();
     doc.cancelReason = clean(req.body.reason, 300);
+    // 📦 ใบกำกับภาษี / ขายเงินสด ที่ตัดสต๊อกไว้ → คืนยอดเข้าคลังตามที่ตัดจริง
+    await stock.returnSaleStock(doc, actor(req));
     pushLog(doc, req, "cancelled", doc.cancelReason);
     await doc.save();
     await svc.refreshLinks(doc);

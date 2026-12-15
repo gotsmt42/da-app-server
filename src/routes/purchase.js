@@ -26,6 +26,8 @@ const { cloudinary } = require("../config/cloudinary");
 const { fileFilter, limits } = require("../config/upload");
 const { sendPushToUsers } = require("../services/PushNotify");
 const { sealFor, imagesFor } = require("../services/signatureSeal");
+const { receiveIntoStock, STOCK_DEPTS, STOCK_DEPT_LABEL } = require("../services/stockPost");
+const StockItem = require("../models/StockItem");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
@@ -70,6 +72,7 @@ const sanitizeItems = (raw, prev = []) => (Array.isArray(parseJson(raw)) ? parse
       estAmount: money(qty * estUnitPrice),
       note: str(it?.note, 300),
       receivedQty: old?.receivedQty || 0,
+      stockItemId: old?.stockItemId || "",
       actualUnitPrice: old?.actualUnitPrice ?? null,
       actualAmount: old?.actualAmount ?? null,
     };
@@ -313,6 +316,21 @@ const loadVisible = async (req, res) => {
   return doc;
 };
 
+/** 📦 ของในคลัง (ทุกคลัง) ให้เลือกตอนรับของ — คนรับของอาจไม่มีสิทธิ์หน้าคลัง จึงแยกเส้นไว้ที่นี่ (ข้อมูลเท่าที่ต้องใช้) */
+router.get("/stock-options", verifyToken, async (req, res) => {
+  try {
+    if (!canUse(req)) return res.status(403).json({ message: "ไม่มีสิทธิ์" });
+    const items = await StockItem.find({ active: true }).select("name code unit dept qty reserved").sort({ name: 1 }).limit(1000).lean();
+    res.json({
+      items: items.map((s) => ({ _id: s._id, name: s.name, code: s.code || "", unit: s.unit || "", dept: s.dept, deptLabel: STOCK_DEPT_LABEL[s.dept] || s.dept, qty: s.qty || 0 })),
+      depts: STOCK_DEPTS.map((d) => ({ value: d, label: STOCK_DEPT_LABEL[d] || d })),
+    });
+  } catch (err) {
+    console.error("❌ รายการของในคลังไม่สำเร็จ:", err);
+    res.status(500).json({ message: "โหลดของในคลังไม่สำเร็จ" });
+  }
+});
+
 router.get("/:id", verifyToken, async (req, res) => {
   try {
     const doc = await loadVisible(req, res);
@@ -525,6 +543,8 @@ router.post("/:id/order", verifyToken, upload.array("files", 10), async (req, re
 /**
  * รับของ — รับได้ทีละส่วน · ครบทุกรายการ = รับครบ (ปิดใบ)
  * ⚠️ รับเกินจำนวนที่สั่งไม่ได้ (กันนับซ้ำ)
+ * 📦 (15 ธ.ค. 2569 ผู้ใช้: "คลังนี้อิงทั้งจัดซื้อรับเข้า") แต่ละบรรทัดเลือกได้ stock = รหัสของในคลัง | "new" (+ stockDept) | "" ไม่เข้าคลัง
+ *    → รับเข้าคลัง (StockMove "in" อ้างเลขใบขอซื้อ) · จำของที่เลือกไว้ที่บรรทัด (stockItemId) ให้รับรอบถัดไปเลือกให้เอง
  */
 router.post("/:id/receive", verifyToken, upload.array("files", 10), async (req, res) => {
   try {
@@ -532,7 +552,13 @@ router.post("/:id/receive", verifyToken, upload.array("files", 10), async (req, 
     if (!doc) return;
     if (!(isOwner(req, doc) || canPurchase(req))) return res.status(403).json({ message: "คุณไม่มีสิทธิ์บันทึกรับของของใบนี้" });
     if (!["ordered", "partial"].includes(doc.status)) return res.status(409).json({ message: "บันทึกรับของได้หลังจากสั่งซื้อแล้วเท่านั้น" });
-    const lines = (parseJson(req.body.lines) || []).map((l) => ({ itemId: String(l?.itemId || ""), qty: Math.max(Number(l?.qty) || 0, 0) })).filter((l) => l.qty > 0);
+    const lines = (parseJson(req.body.lines) || []).map((l) => {
+      const stock = String(l?.stock || "");
+      return {
+        itemId: String(l?.itemId || ""), qty: Math.max(Number(l?.qty) || 0, 0),
+        stock: stock === "new" || isId(stock) ? stock : "", stockDept: STOCK_DEPTS.includes(l?.stockDept) ? l.stockDept : "",
+      };
+    }).filter((l) => l.qty > 0);
     if (!lines.length) return res.status(400).json({ message: "กรุณาระบุจำนวนที่รับอย่างน้อย 1 รายการ" });
     for (const l of lines) {
       const it = doc.items.id(l.itemId);
@@ -542,12 +568,23 @@ router.post("/:id/receive", verifyToken, upload.array("files", 10), async (req, 
     const me = actor(req);
     lines.forEach((l) => { const it = doc.items.id(l.itemId); it.receivedQty = Math.round((it.receivedQty + l.qty) * 1000) / 1000; });
     const note = str(req.body.note, 500);
-    doc.receipts.push({ at: parseDay(req.body.receivedAt) || new Date(), by: me, note, lines: lines.map((l) => ({ ...l, description: doc.items.id(l.itemId).description })) });
+    // 📦 รับเข้าคลัง — ทีละบรรทัด (ของในคลังหาย/ปิดใช้งาน = ข้าม ไม่ทำให้การรับของล้ม)
+    const stocked = new Map();
+    for (const l of lines.filter((x) => x.stock)) {
+      const it = doc.items.id(l.itemId);
+      // eslint-disable-next-line no-await-in-loop -- ทีละรายการ + บันทึกประวัติคลัง
+      const item = await receiveIntoStock({ target: l.stock, dept: l.stockDept, line: it, qty: l.qty, docNo: doc.docNo, by: me });
+      if (item) { it.stockItemId = String(item._id); stocked.set(l.itemId, item); }
+    }
+    doc.receipts.push({
+      at: parseDay(req.body.receivedAt) || new Date(), by: me, note,
+      lines: lines.map((l) => ({ itemId: l.itemId, qty: l.qty, description: doc.items.id(l.itemId).description, stockItemId: stocked.has(l.itemId) ? String(stocked.get(l.itemId)._id) : "", stockName: stocked.get(l.itemId)?.name || "" })),
+    });
     const done = doc.items.every((it) => it.receivedQty >= it.qty - 1e-9);
     doc.status = done ? "received" : "partial";
     if (done) doc.receivedAt = new Date();
     await attachUploads(req, doc, me, "delivery");
-    log(doc, done ? "received" : "partial", `${done ? "รับของครบ · ปิดใบ" : "รับของบางส่วน"} (${lines.length} รายการ)${note ? ` · ${note}` : ""}`, me);
+    log(doc, done ? "received" : "partial", `${done ? "รับของครบ · ปิดใบ" : "รับของบางส่วน"} (${lines.length} รายการ)${stocked.size ? ` · เข้าคลัง ${stocked.size} รายการ` : ""}${note ? ` · ${note}` : ""}`, me);
     await doc.save();
     notifyUsers([doc.requester.userId, doc.createdBy.userId, doc.order?.by?.userId], me, {
       title: done ? "📦 รับของครบแล้ว · ปิดใบขอซื้อ" : "📦 รับของบางส่วนแล้ว",

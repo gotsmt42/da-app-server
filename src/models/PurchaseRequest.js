@@ -42,6 +42,8 @@ const itemSchema = new mongoose.Schema(
     actualUnitPrice: { type: Number, default: null },
     actualAmount: { type: Number, default: null },
     receivedQty: { type: Number, default: 0, min: 0 },
+    /** 📦 ของในคลังที่รับเข้าครั้งล่าสุด (15 ธ.ค. 2569) — รับรอบถัดไปเลือกให้เอง */
+    stockItemId: { type: String, default: "" },
     note: { type: String, default: "", trim: true },
   },
   { _id: true }
@@ -110,7 +112,7 @@ const purchaseRequestSchema = new mongoose.Schema(
     /** ประวัติการรับของ (รับได้หลายครั้ง) */
     receipts: [{
       at: { type: Date, default: Date.now }, by: personSchema, note: { type: String, default: "" },
-      lines: [{ _id: false, itemId: String, description: String, qty: Number }],
+      lines: [{ _id: false, itemId: String, description: String, qty: Number, stockItemId: String, stockName: String }],
     }],
     receivedAt: { type: Date, default: null },
     cancelledBy: personSchema, cancelledAt: { type: Date, default: null }, cancelReason: { type: String, default: "" },

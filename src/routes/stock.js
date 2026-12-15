@@ -29,6 +29,7 @@ const { can, titleOf, departmentOf, DEPARTMENT, DEPARTMENT_LABEL, effectiveCapab
 const { sendPushToUsers, sendPushToRoles } = require("../services/PushNotify");
 const { sealFor, imagesFor } = require("../services/signatureSeal");
 const { capHolders, eligible } = require("../utils/waitingMine");
+const { nextStockItemCode } = require("../services/stockPost");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
@@ -42,7 +43,6 @@ const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "ima
 const OFFICE = "office";
 const DEPTS = [...Object.values(DEPARTMENT), OFFICE];
 const DEPT_LABEL = { ...DEPARTMENT_LABEL, [OFFICE]: "ออฟฟิศ" };
-const DEPT_PREFIX = { service: "SV", sales: "SL", [OFFICE]: "OF" };
 const personName = (u) => [u?.fname, u?.lname].map((x) => String(x || "").trim()).filter(Boolean).join(" ") || u?.username || "ผู้ใช้";
 const actor = (req) => ({ userId: String(req.user?._id || req.userId || ""), name: personName(req.user) });
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ""));
@@ -65,10 +65,8 @@ const nextDocNo = async () => {
   const c = await DocCounter.findOneAndUpdate({ key: `stockreq:${year}` }, { $inc: { seq: 1 } }, { new: true, upsert: true, setDefaultsOnInsert: true });
   return `SR-${String(c.seq).padStart(5, "0")}/${year}`;
 };
-const nextItemCode = async (dept) => {
-  const c = await DocCounter.findOneAndUpdate({ key: `stockitem:${dept}` }, { $inc: { seq: 1 } }, { new: true, upsert: true, setDefaultsOnInsert: true });
-  return `${DEPT_PREFIX[dept] || "ST"}-${String(c.seq).padStart(4, "0")}`;
-};
+// รหัสของในคลัง — ตัวนับชุดเดียวกับของใหม่ที่เพิ่มตอนรับของจากใบขอซื้อ (services/stockPost.js)
+const nextItemCode = nextStockItemCode;
 const move = (item, type, qty, req, extra = {}) => StockMove.create({
   item: item._id, itemName: item.name, unit: item.unit, dept: item.dept, type, qty, balance: item.qty, by: actor(req), at: new Date(), ...extra,
 });

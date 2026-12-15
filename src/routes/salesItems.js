@@ -4,6 +4,8 @@
  *   POST   /api/sales-items                  เพิ่ม (จากหน้าทะเบียน หรือกดบันทึกจากตารางรายการในเอกสาร)
  *   PUT    /api/sales-items/:id              แก้ไข
  *   DELETE /api/sales-items/:id              ปิดใช้งาน (ไม่ลบจริง)
+ *   GET    /api/sales-items/stock-options?q= ของในคลัง (ทุกคลัง) ไว้ผูกกับสินค้านับสต๊อก — 15 ธ.ค. 2569
+ * 📦 สินค้านับสต๊อก (kind product) ผูกของในคลังได้ 1 ชิ้น (stockItemId) → ออกใบกำกับภาษี/ขายเงินสด แล้วตัดยอดคลังนั้น (services/stockPost.js)
  * ⚠️ สิทธิ์ชุดเดียวกับเอกสารขาย: editFinance ทุกอย่าง · ฝ่ายขาย (createSalesPlan) ใช้/เพิ่มได้ (ทำใบเสนอราคา)
  */
 const express = require("express");
@@ -11,6 +13,8 @@ const mongoose = require("../db");
 const verifyToken = require("../middleware/auth");
 const { can } = require("../config/roles");
 const SalesItem = require("../models/SalesItem");
+const StockItem = require("../models/StockItem");
+const { STOCK_DEPT_LABEL } = require("../services/stockPost");
 
 const router = express.Router();
 const clean = (v, max = 500) => String(v ?? "").trim().slice(0, max);
@@ -21,7 +25,19 @@ const fieldsOf = (b) => ({
   code: clean(b.code, 60), name: clean(b.name, 300), detail: clean(b.detail, 2000), unit: clean(b.unit, 30),
   price: Math.max(0, Number(b.price) || 0), category: clean(b.category, 100),
   cost: Math.max(0, Number(b.cost) || 0), note: clean(b.note, 1000),
+  stockItemId: b.kind === "product" && mongoose.isValidObjectId(b.stockItemId) ? String(b.stockItemId) : "",
 });
+/** ยอดของในคลังที่ผูกไว้ (แสดงในทะเบียน/ตอนเลือกรายการ) — เบิกได้ = qty − reserved */
+const stockOut = (s) => ({
+  _id: s._id, name: s.name, code: s.code || "", unit: s.unit || "", dept: s.dept, deptLabel: STOCK_DEPT_LABEL[s.dept] || s.dept,
+  qty: s.qty || 0, available: Math.max(0, (s.qty || 0) - (s.reserved || 0)), active: s.active !== false,
+});
+async function withStock(items) {
+  const ids = [...new Set(items.map((i) => i.stockItemId).filter((v) => mongoose.isValidObjectId(v)))];
+  if (!ids.length) return items;
+  const map = new Map((await StockItem.find({ _id: { $in: ids } }).select("name code unit dept qty reserved active").lean()).map((s) => [String(s._id), stockOut(s)]));
+  return items.map((i) => (map.has(String(i.stockItemId)) ? { ...i, stock: map.get(String(i.stockItemId)) } : i));
+}
 // 🏷️ (14 ธ.ค. 2569) ไม่กรอกรหัส = ออกรหัสให้ตามชนิด SV0001 (บริการ) · PD0001 (สินค้านับสต๊อก) · NS0001 (ไม่นับสต๊อก)
 const CODE_PREFIX = { service: "SV", product: "PD", nonstock: "NS" };
 async function nextItemCode(kind) {
@@ -48,10 +64,27 @@ router.get("/", verifyToken, async (req, res) => {
       filter.$or = [{ name: rx }, { code: rx }, { detail: rx }, { category: rx }];
     }
     const items = await SalesItem.find(filter).sort({ active: -1, usageCount: -1, name: 1 }).limit(Math.min(2000, Number(req.query.limit) || 1000)).lean();
-    res.json({ items });
+    res.json({ items: await withStock(items) });
   } catch (err) {
     console.error("❌ รายการสินค้า/บริการไม่สำเร็จ:", err);
     res.status(500).json({ message: "โหลดสินค้า/บริการไม่สำเร็จ" });
+  }
+});
+
+router.get("/stock-options", verifyToken, async (req, res) => {
+  try {
+    if (!allowed(req)) return res.status(403).json({ message: "ไม่มีสิทธิ์" });
+    const filter = { active: true };
+    const q = clean(req.query.q, 100);
+    if (q) {
+      const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      filter.$or = [{ name: rx }, { code: rx }, { category: rx }];
+    }
+    const items = await StockItem.find(filter).select("name code unit dept qty reserved active").sort({ name: 1 }).limit(300).lean();
+    res.json({ items: items.map(stockOut) });
+  } catch (err) {
+    console.error("❌ รายการของในคลังไม่สำเร็จ:", err);
+    res.status(500).json({ message: "โหลดของในคลังไม่สำเร็จ" });
   }
 });
 
@@ -66,7 +99,7 @@ router.post("/", verifyToken, async (req, res) => {
     if (f.code && await SalesItem.exists({ active: true, code: f.code })) return res.status(409).json({ message: `รหัส ${f.code} มีอยู่แล้ว — ใช้รหัสอื่น หรือเว้นว่างให้ระบบออกให้` });
     if (!f.code && req.body.autoCode === true) f.code = await nextItemCode(f.kind); // รหัสขึ้นในชื่อรายการบนเอกสาร — ออกให้เฉพาะเมื่อขอ
     const item = await SalesItem.create({ ...f, createdBy: { userId: String(req.userId || ""), name: actorName(req.user) } });
-    res.status(201).json({ item });
+    res.status(201).json({ item: (await withStock([item.toObject()]))[0] });
   } catch (err) {
     console.error("❌ เพิ่มสินค้า/บริการไม่สำเร็จ:", err);
     res.status(500).json({ message: "บันทึกสินค้า/บริการไม่สำเร็จ" });
@@ -82,7 +115,7 @@ router.put("/:id", verifyToken, async (req, res) => {
     if (f.code && await SalesItem.exists({ _id: { $ne: req.params.id }, active: true, code: f.code })) return res.status(409).json({ message: `รหัส ${f.code} ซ้ำกับรายการอื่น` });
     const item = await SalesItem.findByIdAndUpdate(req.params.id, { $set: { ...f, ...(req.body.active !== undefined ? { active: Boolean(req.body.active) } : {}) } }, { new: true }).lean();
     if (!item) return res.status(404).json({ message: "ไม่พบรายการ" });
-    res.json({ item });
+    res.json({ item: (await withStock([item]))[0] });
   } catch (err) {
     console.error("❌ แก้สินค้า/บริการไม่สำเร็จ:", err);
     res.status(500).json({ message: "บันทึกสินค้า/บริการไม่สำเร็จ" });

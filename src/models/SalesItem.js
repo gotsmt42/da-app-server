@@ -18,6 +18,8 @@ const salesItemSchema = new mongoose.Schema(
     category: { type: String, default: "" },
     cost: { type: Number, default: 0 },          // ต้นทุนต่อหน่วย (ภายใน — ดูกำไรขั้นต้น ไม่แสดงบนเอกสาร) · 14 ธ.ค. 2569
     note: { type: String, default: "" },         // บันทึกภายใน
+    // 📦 (15 ธ.ค. 2569) สินค้านับสต๊อก ผูกกับของในคลัง (StockItem) → ออกใบกำกับภาษี/ขายเงินสด แล้วตัดยอดคลังนี้
+    stockItemId: { type: String, default: "" },
     active: { type: Boolean, default: true, index: true },
     usageCount: { type: Number, default: 0 },
     lastUsedAt: { type: Date, default: null },
