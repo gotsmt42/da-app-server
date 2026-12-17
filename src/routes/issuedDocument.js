@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 
 const IssuedDocument = require("../models/IssuedDocument");
@@ -126,6 +127,25 @@ router.get("/", verifyToken, async (req, res) => {
   } catch (err) {
     console.error("❌ ดึงทะเบียนเอกสารไม่สำเร็จ:", err);
     res.status(500).json({ message: "ดึงทะเบียนเอกสารไม่สำเร็จ" });
+  }
+});
+
+// POST /api/issued-documents/event-flags  body: { ids: [eventId...], docType: "notice" }
+// ✅ (17 ธ.ค. 2569 ผู้ใช้: "อยากเพิ่มสัญลักษณ์ว่างานไหนที่ออกใบแจ้งแผนงานไปแล้ว") — ปฏิทินถามทีเดียวทั้งเดือน
+//    ว่างานไหนมีใบที่ยังใช้อยู่ (ไม่ถูกยกเลิก) แล้วโชว์ไอคอนบนการ์ด · ตอบแค่รายการ id ไม่ส่งตัวเอกสาร
+//    ⚠️ POST เพราะรายการ id ยาวเกิน query string ได้ · เพดาน 3000 id กันคำขอมหาศาล
+router.post("/event-flags", verifyToken, async (req, res) => {
+  try {
+    const docType = String(req.body?.docType || "notice");
+    if (!DOC_TYPES.includes(docType)) return res.status(400).json({ message: "ชนิดเอกสารไม่ถูกต้อง" });
+    const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = [...new Set(raw.map(String))].filter((id) => mongoose.isValidObjectId(id)).slice(0, 3000);
+    if (!ids.length) return res.json({ ids: [] });
+    const found = await IssuedDocument.distinct("eventId", { eventId: { $in: ids }, docType, status: { $ne: "cancelled" } });
+    res.json({ ids: found.filter(Boolean).map(String) });
+  } catch (err) {
+    console.error("❌ ตรวจเอกสารของงานหลายงานไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ตรวจเอกสารของงานไม่สำเร็จ" });
   }
 });
 

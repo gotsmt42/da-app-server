@@ -15,8 +15,10 @@ const SEVERE_DAYS_AFTER_END = 14;
 
 // ✅ ลายเซ็นเดียวกับที่ใช้จัดกลุ่มงานหลายวันไม่ติดกันฝั่ง frontend (jobGroupId ก่อน ไม่มีก็ fallback
 // ไปจับคู่ company/site/title/system/team/time)
+// 🐛 (17 ธ.ค. 2569) เลข Job ก่อนชื่อ/ไซต์ — งานสัญญาคนละครั้งที่ชื่อเหมือนกันเคยถูกนับเป็นงานเดียว (ตรงกับ frontend getOverdueGroupKey)
 const getGroupKey = (ev) => {
   if (ev.jobGroupId) return `gid:${ev.jobGroupId}`;
+  if (String(ev.jobNo || "").trim()) return `no:${String(ev.jobNo).trim()}`;
   return ["company", "site", "title", "system", "team", "time"]
     .map((k) => (ev[k] || "").toString().trim().toLowerCase())
     .join("|");
@@ -61,7 +63,7 @@ async function checkAndNotifyOverdueJobs() {
       // ⚠️ ต้องรวม null/ไม่มีฟิลด์ด้วย — แผนงานเดิมทั้งระบบสร้างก่อนมีฟิลด์นี้
       department: { $in: [DEPARTMENT.SERVICE, null] },
     })
-      .select("company site title system team time jobGroupId resPerson userId end start allDay responsiblePersonId responsiblePerson")
+      .select("company site title system team time jobGroupId jobNo resPerson userId end start allDay responsiblePersonId responsiblePerson")
       .lean();
 
     if (events.length === 0) return;
@@ -168,7 +170,7 @@ async function checkAndNotifyStaleQuotations() {
     await require("./quotationAutoStart").syncQuotationStartSafe();
     // ⚠️ ต้อง select quotationFollowUps มาด้วย ไม่งั้นคำนวณ "ติดต่อครั้งล่าสุด" ไม่ได้ (เดิมไม่ได้ดึงมา)
     const events = await CalendarEvent.find({ quotationStatus: "sent" })
-      .select("company site title system team time jobGroupId quotationSentAt quotationFollowUps quotationNextFollowUpAt resPerson userId responsiblePersonId responsiblePerson")
+      .select("company site title system team time jobGroupId jobNo quotationSentAt quotationFollowUps quotationNextFollowUpAt resPerson userId responsiblePersonId responsiblePerson")
       .lean();
 
     if (events.length === 0) return;

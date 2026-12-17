@@ -13,6 +13,7 @@ const {
 const { checkAndNotifyUnassignedDispatch } = require("./services/DispatchReminder");
 const { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses } = require("./services/ExpenseReminder");
 const { scheduleDaily } = require("./services/DailySchedule");
+const { checkAndNotifyMissingCheckout } = require("./services/CheckoutReminder");
 
 // ── แจ้งเตือนประจำวัน ────────────────────────────────────────────────────────
 // ✅ ยิงตาม "เวลาตามนาฬิกาไทย" เดิมทุกวัน ไม่ว่าจะ deploy/รีสตาร์ทกี่ครั้ง (ดู DailySchedule.js)
@@ -65,6 +66,14 @@ const NOTIFY_SLOTS = [
       { name: "ใบวางบิลเลยกำหนด (ทุกจันทร์)", task: checkAndNotifyOverdueInvoices },
       // ✅ (10 ธ.ค. 2569 เฟส 3) เตือนก่อนครบกำหนดชำระ 3 วัน (ทุกวัน) — ผู้รับผิดชอบงาน + สรุปให้หัวหน้า
       { name: "ใบวางบิลใกล้ครบกำหนด", task: checkAndNotifyInvoicesDueSoon },
+    ],
+  },
+  {
+    // ✅ (17 ธ.ค. 2569 ผู้ใช้: "หัวหน้าจะตรวจสอบยังไงว่าช่างออกงาน จบงาน หรืองานยังค้าง … แจ้งเตือนชัดเจน")
+    //    เลิกงานแล้วแต่ยังไม่กดออก → เตือนช่าง + สรุปให้หัวหน้า
+    slot: "ค่ำ", hour: 18, minute: 30,
+    tasks: [
+      { name: "เข้างานแล้วยังไม่ออกงาน", task: checkAndNotifyMissingCheckout },
     ],
   },
 ];

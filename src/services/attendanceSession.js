@@ -60,9 +60,10 @@ async function moveSitePhotos(fromId, toId, fileIds) {
 
 /** ให้ checkedInAt ของงานตรงกับบันทึกจริง (เช็คอินแรกสุด) หลังย้ายบันทึก */
 async function syncCheckedIn(eventId) {
-  const rows = await Attendance.find({ eventId }).select("checkIn.at").lean();
+  const rows = await Attendance.find({ eventId }).select("checkIn.at checkOut.at").lean();
+  const outs = rows.filter((r) => r.checkOut?.at).map((r) => r.checkOut.at.getTime());
   const ins = rows.map((r) => r.checkIn?.at).filter(Boolean).map((d) => new Date(d).getTime());
-  await CalendarEvent.updateOne({ _id: eventId }, { $set: { checkedInAt: ins.length ? new Date(Math.min(...ins)) : null } });
+  await CalendarEvent.updateOne({ _id: eventId }, { $set: { checkedOutAt: outs.length ? new Date(Math.max(...outs)) : null, checkedInAt: ins.length ? new Date(Math.min(...ins)) : null } });
 }
 
 /**
@@ -90,7 +91,7 @@ async function healOffSchedule(rows) {
     if (clash) continue;
     const res = await Attendance.updateOne({ _id: r._id, eventId: r.eventId }, { $set: { eventId: target._id, offSchedule: false, workDay: day } });
     if (!res.modifiedCount) continue;
-    await moveSitePhotos(r.eventId, target._id, (r.checkIn.photos || []).map((p) => p.fileId));
+    await moveSitePhotos(r.eventId, target._id, [...(r.checkIn.photos || []), ...(r.checkOut?.photos || [])].map((p) => p.fileId));
     const note = `ย้ายบันทึกเข้างานของ ${r.userName || "-"} วันที่ ${day} ไปช่วง ${rangeLabel(target)} (ช่วงที่ครอบคลุมวันนั้น)`;
     const log = { userId: "system", userName: "ระบบ", action: "check_in_moved", timestamp: new Date(), detail: note };
     await CalendarEvent.updateMany({ _id: { $in: [r.eventId, target._id] } }, { $push: { activityLog: log } });

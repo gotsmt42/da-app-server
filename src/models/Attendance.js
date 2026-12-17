@@ -72,10 +72,16 @@ const attendanceSchema = new mongoose.Schema(
       summary: { type: String, default: "" },
       issues: { type: String, default: "" },
       partsNeeded: { type: String, default: "" },
+      // ✅ (17 ธ.ค. 2569 ผู้ใช้: "งานไหนออกงานแล้วไม่จบ ให้ระบุแนวทางแก้ไขด้วย") — เฉพาะผลที่ยังไม่จบ
+      solution: { type: String, default: "" },
       // done = ทำงานเสร็จแล้ว · continue = รอดำเนินการต่อ · waiting_parts = รออะไหล่
       result: { type: String, enum: ["", "done", "continue", "waiting_parts"], default: "" },
       // ✅ Service Report ที่แนบตอนเช็คเอาต์ — เก็บเข้า "เอกสารประจำงาน" (Events.reportFiles) ใช้ขอปิดงานได้ทันที
       reports: [photoSchema],
+      // ✅ (17 ธ.ค. 2569) ลืมกดออกงาน → ลงเวลาออกย้อนหลังเอง (at = เวลาที่ช่างระบุ · recordedAt = เวลาที่กดจริง)
+      late: { type: Boolean, default: false },
+      recordedAt: Date,
+      editedAt: Date, // แก้สรุปหลังออกงาน (ภายใน 24 ชม.)
     },
 
     durationMin: { type: Number, default: 0 },

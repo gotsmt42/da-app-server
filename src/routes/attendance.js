@@ -4,9 +4,12 @@
  *   GET  /event/:eventId              บันทึกเช็คอินของงานนี้ (?group=1 = ทั้งงานหลายวัน · ?site=1 = พิกัดหน้างานด้วย)
  *   GET  /                            รายการ (แอดมินเห็นทุกคน · คนอื่นเห็นของตัวเอง) ?from&to&userId&pending=1
  *   POST /check-in                    เช็คอิน { eventId, gps, lat, lng, accuracy, note, photoIds[] }
+ *   POST /:id/check-out               ออกงาน + สรุปผล { result, summary, issues, solution, partsNeeded, photoIds[], gps…, outAt (เฉพาะลืมกดข้ามวัน) }
+ *   PUT  /:id/check-out               แก้สรุปออกงาน (เจ้าของ · ภายใน 24 ชม.) { result, summary, issues, solution, partsNeeded, photoIds[] }
  *   POST /:id/corrections             ขอแก้เวลา { field, toAt, reason } (แอดมินยื่น = อนุมัติทันที)
  *   PUT  /:id/corrections/:cid        แอดมินอนุมัติ/ไม่อนุมัติ { decision, note }
  *
+ * 🔁 (ธ.ค. 2569) กลับมามี "ออกงาน" แต่เป็นการสรุปผลรายคนต่อวัน (ไม่ใช่สถานะค้าง) — ไม่บล็อกการเข้างานงานถัดไป
  * 🧹 (11 ต.ค. 2569 ผู้ใช้: "ตัดระบบเช็คเอาต์ออก ช่างต้องวิ่งหลายงาน ทำงานได้ยาก")
  *    ตัดเช็คเอาต์ออกทั้งหมด (route /mine/active และ /:id/check-out) — เช็คอิน = บันทึกการมาถึงหน้างาน 1 ครั้ง/งาน/วัน
  *    ไม่มีสถานะ "ค้างเช็คอิน" ช่างไปงานถัดไปได้เลย · สรุปงาน/Service Report ทำที่ "เอกสารประจำงาน" ตามขั้นตอนเดิม
@@ -18,6 +21,7 @@
  *    · รูปหน้างานเข้า "ไฟล์แนบ" (sitePhotoFiles) ของงาน · เช็คอิน = รับทราบงานไปในตัว
  */
 const express = require("express");
+const mongoose = require("../db");
 const Attendance = require("../models/Attendance");
 const CalendarEvent = require("../models/Events");
 const Customer = require("../models/Customer");
@@ -32,7 +36,7 @@ async function healGroups(jobGroupIds) {
   const ids = [...new Set((jobGroupIds || []).filter(Boolean))].slice(0, 100);
   if (!ids.length) return 0;
   try {
-    const off = await Attendance.find({ jobGroupId: { $in: ids }, offSchedule: true }).select("_id eventId jobGroupId userId userName offSchedule checkIn.at checkIn.photos").lean();
+    const off = await Attendance.find({ jobGroupId: { $in: ids }, offSchedule: true }).select("_id eventId jobGroupId userId userName offSchedule checkIn.at checkIn.photos checkOut.photos").lean();
     return await healOffSchedule(off);
   } catch (err) {
     console.error("ย้ายบันทึกเข้างานที่อยู่ผิดช่วงไม่สำเร็จ:", err.message);
@@ -232,6 +236,26 @@ router.get("/event/:eventId", verifyToken, async (req, res) => {
 router.get("/", verifyToken, async (req, res) => {
   try {
     const all = can(req.user, "viewAllJobs") || canApprove(req.user);
+    // หน้างานค้างใช้ผลล่าสุดของช่างแต่ละคนในแต่ละช่วงงาน ไม่ตัดที่ 1,000 รายการของหน้าประวัติ
+    if (req.query.scope === "backlog") {
+      const match = { "checkIn.at": { $type: "date" } };
+      if (!all) match.userId = Attendance.schema.path("userId").cast(req.userId);
+      const visits = await Attendance.aggregate([
+        { $match: match },
+        { $sort: { "checkIn.at": -1, _id: -1 } },
+        { $project: {
+          userId: 1, userName: 1, eventId: 1, "checkIn.at": 1, "checkOut.at": 1,
+          "checkOut.result": 1, "checkOut.summary": 1, "checkOut.issues": 1, "checkOut.solution": 1, "checkOut.partsNeeded": 1,
+        } },
+        { $group: { _id: { event: "$eventId", worker: "$userId" }, latest: { $first: "$$ROOT" } } },
+        { $replaceRoot: { newRoot: "$latest" } },
+      ]).allowDiskUse(true);
+      const active = new Set((await CalendarEvent.distinct("_id", {
+        _id: { $in: visits.map(v => v.eventId) }, status: { $ne: CLOSED },
+        cancelledAt: null, department: { $ne: "sales" }, unscheduled: { $ne: true },
+      })).map(String));
+      return res.json({ latestVisits: visits.filter(v => active.has(String(v.eventId))), serverNow: new Date() });
+    }
     const q = {};
     if (!all) q.userId = req.userId;
     else if (req.query.userId) q.userId = req.query.userId;
@@ -525,6 +549,172 @@ router.post("/check-in", verifyToken, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "บันทึกเข้างานไม่สำเร็จ ลองใหม่อีกครั้ง" });
+  }
+});
+
+// ── ออกงาน (สรุปผลรายคนต่อวัน) ─────────────────────────────────────────────
+/**
+ * ✅ (17 ธ.ค. 2569 ผู้ใช้: "ตรวจสอบระบบ Check out … ปรับปรุงให้มันสมบูรณ์ และใช้งานได้จริง โดยละเอียด และใช้งานง่าย")
+ *   • ผล: งานจบ · งานยังไม่จบ (ต้องบอกเหตุผล/สิ่งที่ต้องทำต่อ) · รออะไหล่ (ต้องบอกอะไหล่ที่ต้องใช้)
+ *   • ตำแหน่ง GPS ตอนออก: บันทึกถ้ามี (ไม่บังคับ — ช่างอาจกดหลังออกจากหน้างานแล้ว)
+ *   • 🔒 วันเดียวกับที่เข้างาน = เวลา server · ลืมกดออก (ข้ามวันแล้ว) = ระบุเวลาออกจริงของวันนั้นเอง
+ *     → ติดป้าย "ลงเวลาออกย้อนหลัง" (late + recordedAt) ให้หัวหน้าเห็น ไม่ต้องรอแอดมินแก้ให้
+ *   • สรุปผลรายคน — ไม่ปิดงานแทนทีม (ปิดงานยังผ่านขั้นตอนขอปิดงานเดิม)
+ *   • แจ้งผู้รับผิดชอบงาน + หัวหน้า (งานยังไม่จบ/รออะไหล่ ขึ้นต้นด้วย ⚠)
+ */
+const RESULT_TEXT = { done: "งานจบ", continue: "งานยังไม่จบ", waiting_parts: "รออะไหล่" };
+const RESULT_ICON = { done: "✅", continue: "⏳", waiting_parts: "🔧" };
+const LATE_MAX_DAYS = 30;
+const txt = (v, max) => (typeof v === "string" ? v.trim().slice(0, max + 1) : "");
+/** ตรวจผล/สรุป/เหตุผล/แนวทางแก้ไข/อะไหล่ — คืน { error } หรือ { result, summary, issues, solution, partsNeeded }
+ *  solution (แนวทางแก้ไข) แอปบังคับกรอกเมื่องานยังไม่จบ · server ไม่บังคับ เพื่อให้แอปเวอร์ชันเก่าที่ยังเปิดค้างส่งได้ */
+function readOutcome(body = {}) {
+  const result = String(body.result || "");
+  const summary = txt(body.summary, 2000);
+  const issues = result === "done" ? "" : txt(body.issues, 1000);
+  const solution = result === "done" ? "" : txt(body.solution, 1000);
+  const partsNeeded = result === "waiting_parts" ? txt(body.partsNeeded, 1000) : "";
+  if (!RESULT_TEXT[result]) return { error: "เลือกผลการทำงาน (งานจบ / งานยังไม่จบ / รออะไหล่)" };
+  if (!summary || summary.length > 2000) return { error: "สรุปงานวันนี้ 1–2,000 ตัวอักษร" };
+  if (result === "continue" && (!issues || issues.length > 1000)) return { error: "ระบุเหตุผลที่งานยังไม่จบและสิ่งที่ต้องทำต่อ (ไม่เกิน 1,000 ตัวอักษร)" };
+  if (result === "waiting_parts" && (!partsNeeded || partsNeeded.length > 1000)) return { error: "ระบุอะไหล่/อุปกรณ์ที่ต้องใช้ (ไม่เกิน 1,000 ตัวอักษร)" };
+  if (issues.length > 1000) return { error: "หมายเหตุยาวเกิน 1,000 ตัวอักษร" };
+  if (solution.length > 1000) return { error: "แนวทางแก้ไขยาวเกิน 1,000 ตัวอักษร" };
+  return { result, summary, issues, solution, partsNeeded };
+}
+const isOid = (v) => /^[a-f\d]{24}$/i.test(String(v || ""));
+/** ไฟล์ที่แนบตอนออกงาน → ป้าย "หลังทำ" ในไฟล์หน้างาน (ไม่ทับรูป "ก่อนทำ" ของตอนเข้างาน) */
+const markAfter = (photoIds) => (photoIds.length ? {
+  set: { "sitePhotoFiles.$[file].stage": "after" },
+  arrayFilters: [{ "file._id": { $in: photoIds.map((id) => new mongoose.Types.ObjectId(id)) }, "file.stage": { $ne: "before" } }],
+} : null);
+
+router.post("/:id/check-out", verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isOid(id)) return res.status(400).json({ message: "รหัสบันทึกไม่ถูกต้อง" });
+    const row = await Attendance.findOne({ _id: id, userId: req.userId }).lean();
+    if (!row?.checkIn?.at) return res.status(404).json({ message: "ไม่พบการเข้างานของคุณ" });
+    if (row.status === "checked_out") return res.status(409).json({ message: "ออกงานรายการนี้ไปแล้ว", attendance: row });
+    const now = new Date();
+    const inDay = bkkDay(row.checkIn.at);
+    let at = now;
+    let late = false;
+    if (bkkDay(now) !== inDay) {
+      // ลืมกดออกงาน (ข้ามวันแล้ว) — ต้องบอกเวลาออกจริงของวันนั้น
+      if (Math.floor((now - new Date(row.checkIn.at)) / 86400000) > LATE_MAX_DAYS) {
+        return res.status(400).json({ message: `เข้างานนานเกิน ${LATE_MAX_DAYS} วันแล้ว — ให้หัวหน้าบันทึกเวลาออกให้ผ่านการแก้เวลา` });
+      }
+      at = new Date(req.body.outAt);
+      if (Number.isNaN(at.getTime())) return res.status(400).json({ message: "ลืมกดออกงาน — ระบุเวลาที่ออกจากหน้างานจริงของวันนั้น", code: "OUT_TIME_REQUIRED" });
+      if (bkkDay(at) !== inDay || at <= new Date(row.checkIn.at) || at > now) {
+        return res.status(400).json({ message: `เวลาออกงานต้องอยู่ในวันที่เข้างาน (${inDay}) และหลังเวลาเข้างาน ${thTime(row.checkIn.at)}` });
+      }
+      late = true;
+    } else if (now < new Date(row.checkIn.at)) {
+      return res.status(400).json({ message: "เวลาออกงานต้องหลังเวลาเข้างาน" });
+    }
+    const out = readOutcome(req.body);
+    if (out.error) return res.status(400).json({ message: out.error });
+    const photoIds = Array.isArray(req.body.photoIds) ? [...new Set(req.body.photoIds.map(String))] : null;
+    if (!photoIds || photoIds.length > 10 || !photoIds.every(isOid)) return res.status(400).json({ message: "แนบไฟล์ได้สูงสุด 10 ไฟล์" });
+    const ev = await CalendarEvent.findById(row.eventId).select("sitePhotoFiles responsiblePersonId title site company jobNo").lean();
+    if (!ev) return res.status(404).json({ message: "ไม่พบงาน" });
+    const photos = takeFiles(ev.sitePhotoFiles, photoIds);
+    if (photos.length !== photoIds.length) return res.status(400).json({ message: "ไฟล์แนบไม่ใช่ไฟล์ของงานนี้ — แนบใหม่อีกครั้ง" });
+    // ตำแหน่งตอนออก (ไม่บังคับ) — ลงย้อนหลังไม่บันทึกพิกัด เพราะไม่ใช่ตำแหน่ง ณ เวลานั้น
+    const stamp = late ? { gps: "unavailable" } : readStamp(req.body, row.site?.lat != null ? row.site : null);
+    delete stamp.at;
+
+    const checkOut = { ...stamp, at, ...out, photos, late, recordedAt: now };
+    const attendance = await Attendance.findOneAndUpdate(
+      { _id: id, userId: req.userId, status: "checked_in", "checkIn.at": row.checkIn.at },
+      { $set: { status: "checked_out", checkOut, durationMin: minutesBetween(row.checkIn.at, at) } },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!attendance) return res.status(409).json({ message: "ข้อมูลเข้างานเปลี่ยนแล้ว — โหลดใหม่อีกครั้ง" });
+
+    const where = late ? " · ลงเวลาออกย้อนหลัง" : stamp.distanceM != null ? ` · ห่างหน้างาน ${distText(stamp.distanceM)}` : "";
+    const detail = [`ออกงาน${where}`, RESULT_TEXT[out.result], out.summary, out.issues && `เหตุผล: ${out.issues}`, out.solution && `แนวทางแก้ไข: ${out.solution}`, out.partsNeeded && `อะไหล่: ${out.partsNeeded}`].filter(Boolean).join(" · ");
+    const log = { userId: String(req.userId), userName: row.userName, action: "check_out", timestamp: now, detail: detail.slice(0, 1500) };
+    const after = markAfter(photoIds);
+    let warning = "";
+    try {
+      await CalendarEvent.updateOne({ _id: row.eventId }, { $max: { checkedOutAt: at }, $push: { activityLog: log }, ...(after ? { $set: after.set } : {}) },
+        after ? { arrayFilters: after.arrayFilters } : {});
+    } catch (err) {
+      console.error("ซิงก์ประวัติออกงานไม่สำเร็จ", id, err.message);
+      warning = "บันทึกออกงานแล้ว แต่ประวัติในงานยังไม่อัปเดต";
+    }
+
+    // 🔔 แจ้งผู้รับผิดชอบงาน + หัวหน้า — งานยังไม่จบ/รออะไหล่ ต้องเห็นชัด
+    const uid = String(req.userId);
+    // ✅ (17 ธ.ค. 2569 ผู้ใช้: "การแจ้งเตือนในรูปแบบที่ชัดเจน แตกต่าง") ขึ้นต้นด้วยผลเสมอ — อ่านบรรทัดแรกรู้ทันที
+    //    ✅ งานจบ · ⏳ งานยังไม่จบ · 🔧 รออะไหล่ · kind = checkout-<ผล> ให้กระดิ่งในแอปใช้ไอคอน/สีตามผล
+    const pushBase = {
+      title: `${RESULT_ICON[out.result]} ${RESULT_TEXT[out.result]} · ${row.userName || "ช่าง"} ออกงาน ${late ? thTime(at) : new Date(at).toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" })} น.${late ? " (ลงย้อนหลัง)" : ""}`,
+      body: [row.jobLabel, out.partsNeeded ? `อะไหล่: ${out.partsNeeded}` : out.issues ? `ยังไม่จบเพราะ: ${out.issues}` : out.summary, out.solution && `แนวทางแก้ไข: ${out.solution}`].filter(Boolean).join("\n").slice(0, 240),
+      tag: `attendance-out-${row._id}`,
+      kind: `checkout-${out.result}`,
+    };
+    const responsibleId = ev.responsiblePersonId ? String(ev.responsiblePersonId) : "";
+    if (responsibleId && responsibleId !== uid) sendPushToUsers([responsibleId], { ...pushBase, url: `/operation/${row.eventId}` }).catch(() => {});
+    sendPushToRoles(SUPERVISOR_ROLES, { ...pushBase, url: `/attendance?date=${inDay}&open=${row._id}&tab=out` }, [uid, responsibleId].filter(Boolean)).catch(() => {});
+
+    return res.json({ attendance, ...(warning ? { warning } : {}) });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "บันทึกออกงานไม่สำเร็จ ลองอีกครั้ง" });
+  }
+});
+
+/**
+ * แก้สรุปงานหลังออกงาน (พิมพ์ผิด/ลืมใส่) — เจ้าของรายการเท่านั้น · ภายใน 24 ชม. หลังบันทึก · งานยังไม่ปิด
+ * ⚠️ แก้ได้เฉพาะผล/สรุป/เหตุผล/อะไหล่ และแนบไฟล์เพิ่ม — เวลาออกงานแก้ผ่าน "ขอแก้เวลา" เท่านั้น
+ */
+router.put("/:id/check-out", verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isOid(id)) return res.status(400).json({ message: "รหัสบันทึกไม่ถูกต้อง" });
+    const row = await Attendance.findOne({ _id: id, userId: req.userId }).lean();
+    if (!row || row.status !== "checked_out" || !row.checkOut?.at) return res.status(404).json({ message: "ไม่พบรายการออกงานของคุณ" });
+    const since = new Date(row.checkOut.recordedAt || row.checkOut.at);
+    if (Date.now() - since.getTime() > 24 * 3600 * 1000) return res.status(409).json({ message: "แก้สรุปได้ภายใน 24 ชม. หลังออกงาน — เพิ่มความคิดเห็นในงานแทน" });
+    const out = readOutcome(req.body);
+    if (out.error) return res.status(400).json({ message: out.error });
+    const ev = await CalendarEvent.findById(row.eventId).select("sitePhotoFiles status").lean();
+    if (!ev) return res.status(404).json({ message: "ไม่พบงาน" });
+    if (ev.status === CLOSED) return res.status(409).json({ message: "งานนี้ปิดแล้ว แก้สรุปไม่ได้" });
+    const addIds = Array.isArray(req.body.photoIds) ? [...new Set(req.body.photoIds.map(String))].filter(isOid) : [];
+    const have = new Set((row.checkOut.photos || []).map((p) => String(p.fileId)));
+    const fresh = addIds.filter((x) => !have.has(x));
+    if (have.size + fresh.length > 10) return res.status(400).json({ message: "แนบไฟล์ได้สูงสุด 10 ไฟล์" });
+    const photos = takeFiles(ev.sitePhotoFiles, fresh);
+    const attendance = await Attendance.findOneAndUpdate(
+      { _id: id, userId: req.userId, status: "checked_out" },
+      {
+        $set: { "checkOut.result": out.result, "checkOut.summary": out.summary, "checkOut.issues": out.issues, "checkOut.solution": out.solution, "checkOut.partsNeeded": out.partsNeeded, "checkOut.editedAt": new Date() },
+        ...(photos.length ? { $push: { "checkOut.photos": { $each: photos } } } : {}),
+      },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!attendance) return res.status(409).json({ message: "ข้อมูลเปลี่ยนแล้ว — โหลดใหม่อีกครั้ง" });
+    const changed = row.checkOut.result !== out.result ? `${RESULT_TEXT[row.checkOut.result] || "-"} → ${RESULT_TEXT[out.result]}` : RESULT_TEXT[out.result];
+    const log = { userId: String(req.userId), userName: row.userName, action: "check_out_edited", timestamp: new Date(), detail: `แก้สรุปออกงาน · ${changed} · ${out.summary}`.slice(0, 1500) };
+    const after = markAfter(photos.map((p) => p.fileId));
+    await CalendarEvent.updateOne({ _id: row.eventId }, { $push: { activityLog: log }, ...(after ? { $set: after.set } : {}) }, after ? { arrayFilters: after.arrayFilters } : {})
+      .catch((err) => console.error("ซิงก์ประวัติแก้สรุปออกงานไม่สำเร็จ", id, err.message));
+    if (row.checkOut.result === "done" && out.result !== "done") {
+      sendPushToRoles(SUPERVISOR_ROLES, {
+        title: `${RESULT_ICON[out.result]} แก้ผลเป็น ${RESULT_TEXT[out.result]} · ${row.userName || "ช่าง"}`, kind: `checkout-${out.result}`,
+        body: [row.jobLabel, out.partsNeeded || out.issues].filter(Boolean).join(" · ").slice(0, 240),
+        url: `/attendance?date=${bkkDay(row.checkIn.at)}&open=${row._id}&tab=out`, tag: `attendance-out-${row._id}`,
+      }, [String(req.userId)]).catch(() => {});
+    }
+    return res.json({ attendance });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "บันทึกไม่สำเร็จ ลองอีกครั้ง" });
   }
 });
 
