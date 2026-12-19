@@ -28,6 +28,8 @@ const upload = multer({ storage, fileFilter, limits });
 const streamifier = require("streamifier");
 const { computeBillingAmounts, computeDueAt } = require("../../utils/billing");
 const InvoiceScan = require("../../services/InvoiceScan");
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") จับคู่คนในงานด้วยรหัสก่อน — ดู utils/personMatch.js
+const { nameClause, isLead, isResponsibleSlot, isMember } = require("../../utils/personMatch");
 const crypto = require("crypto");
 
 // ✅ จำนวนครั้งสูงสุดต่อสัญญา — ต้องตรงกับ MAX_VISIT_COUNT ฝั่งหน้าจอ (ContractOverview.js) เป๊ะๆ
@@ -186,8 +188,8 @@ function effectiveResponsibleOrClauses(userId, fname) {
   };
   return [
     { responsiblePersonId: userId },
-    { responsiblePerson: fname },
-    { $and: [noResponsibleAssigned, { $or: [{ resPerson: userId }, { team: fname }] }] },
+    nameClause("responsiblePerson", "responsiblePersonId", userId, fname),
+    { $and: [noResponsibleAssigned, { $or: [{ resPerson: userId }, nameClause("team", "resPerson", userId, fname)] }] },
   ];
 }
 
@@ -204,7 +206,7 @@ function effectiveResponsibleOrClauses(userId, fname) {
 function strictResponsibleOrClauses(userId, fname) {
   return [
     { responsiblePersonId: userId },
-    { responsiblePerson: fname },
+    nameClause("responsiblePerson", "responsiblePersonId", userId, fname),
   ];
 }
 
@@ -226,15 +228,11 @@ function strictResponsibleOrClauses(userId, fname) {
  */
 function isJobParticipant(event, userId, fname) {
   const uid = String(userId);
-  return (
+  return Boolean(
     String(event.userId) === uid ||
-    (event.resPerson && event.resPerson === uid) ||
-    (event.team && event.team === fname) ||
-    (event.responsiblePersonId && event.responsiblePersonId === uid) ||
-    (event.responsiblePerson && event.responsiblePerson === fname) ||
-    (event.teamMembers || []).some(
-      (m) => (m?.userId && m.userId === uid) || (m?.name && m.name === fname)
-    )
+    isLead(event, uid, fname) ||
+    isResponsibleSlot(event, uid, fname) ||
+    isMember(event, uid, fname)
   );
 }
 

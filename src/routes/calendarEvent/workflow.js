@@ -244,11 +244,14 @@ module.exports = (router) => {
         (x.teamMembers || []).forEach((m) => { if (m?.name) workers.set(m.name, m.userId || workers.get(m.name) || ""); });
       });
       const myName = req.user.fname || "";
-      const name = String(req.body.name || myName).trim();
+      const uid = String(req.userId);
+      // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") หาแถวของฉันด้วยรหัสก่อน — ชื่อต้นซ้ำกับคนอื่นต้องไม่ลงแทนกันได้ (utils/personMatch.js)
+      const { slotIs } = require("../../utils/personMatch");
+      const mineName = [...workers].find(([n, id]) => slotIs(id, n, uid, myName))?.[0] || "";
+      const name = String(req.body.name || mineName || myName).trim();
       if (!name || !workers.has(name)) return res.status(400).json({ message: `${name || "ผู้ใช้นี้"} ไม่ได้อยู่ในทีมเข้างานนี้` });
 
-      const uid = String(req.userId);
-      const isSelf = name === myName || (workers.get(name) && workers.get(name) === uid);
+      const isSelf = slotIs(workers.get(name), name, uid, myName);
       // 🔁 (17 พ.ย. 2569 ผู้ใช้: "มูลค่างานครั้งนี้ให้ช่างทุกคนระบุลงงานของตัวเองที่มีรายชื่อปฏิบัติงาน หรือแอดมินระบุ")
       //    ลงแทนคนอื่นได้เฉพาะแอดมิน (approveJobs) — ผู้รับผิดชอบที่ไม่ได้อยู่ในทีมจัดการ "มูลค่างานรวม" แทน
       const manager = can(req.user, "approveJobs");
@@ -641,7 +644,7 @@ module.exports = (router) => {
         description: str(b.description, 2000),
         start: now, end: now, allDay: true,
         backgroundColor: "#2563eb", textColor: "#ffffff", fontSize: 8,
-        userId: req.userId, responsiblePerson: req.user.fname || actorName, responsiblePersonId: String(req.userId),
+        userId: req.userId, responsiblePerson: require("../../utils/personMatch").displayNameOf(req.user) || actorName, responsiblePersonId: String(req.userId),
         quotationApplicable: true, approvalStatus: "approved", status: "กำลังดำเนินการ",
         activityLog: [{ userId: String(req.userId), userName: actorName, action: "quotation_created", timestamp: now,
           detail: `เพิ่มใบเสนอราคาแยก${ref ? ` · อิง${ref.kind === "contract" ? "สัญญา" : "งาน"} ${ref.label}` : ""}` }],
@@ -920,6 +923,30 @@ module.exports = (router) => {
             const others = [anchor.responsiblePersonId, anchor.userId].filter((u) => u && String(u) !== String(req.userId)).map(String);
             return Promise.all([others.length ? sendPushToUsers(others, payload) : null, sendPushToRoles(financeRanks(), payload, [String(req.userId), ...others])]);
           };
+        } else if (action === "cancel") {
+          /**
+           * 🆕 (19 ธ.ค. 2569 ผู้ใช้: "หน้านี้ให้มีปุ่มลบ หรือยกเลิกรายการได้ด้วย เนื่องจากบางทีการอัพเดตมันไม่ทัน")
+           *    ยกเลิกการติดตาม — ไม่ลบงาน/ไฟล์ (รายการนี้คือ "งาน" ที่มีใบเสนอราคา) แค่เลิกนับติดตาม เลิกเตือน
+           *    และเอาออกจากรายการที่ต้องตาม · ต้องใส่เหตุผล · เก็บสถานะเดิมไว้กู้คืน
+           *    🔒 (19 ธ.ค. 2569 ผู้ใช้: "การยกเลิกให้ทำได้แค่ admin ขึ้นไป ช่างทำเองไม่ได้") — เฉพาะ editFinance (แอดมิน · ผู้อำนวยการ · ผู้จัดการ)
+           */
+          if (!isFinance) return res.status(403).json({ message: "ยกเลิกการติดตามได้เฉพาะแอดมินขึ้นไป" });
+          if (anchor.quotationStatus === "cancelled") return res.status(409).json({ message: "รายการนี้ยกเลิกการติดตามไปแล้ว" });
+          const reason = str(body.reason, 300);
+          if (!reason) return res.status(400).json({ message: "กรุณาระบุเหตุผลที่ยกเลิกการติดตาม" });
+          Object.assign($set, {
+            quotationStatus: "cancelled", quotationNextFollowUpAt: null, quotationDecisionRequest: null,
+            quotationCancel: { reason, by: actorName, byId: String(req.userId), at: now, prevStatus: anchor.quotationStatus || null },
+          });
+          log = ["quotation_cancelled", `ยกเลิกการติดตามใบเสนอราคา — ${reason}`];
+        } else if (action === "restore") {
+          // กู้คืนรายการที่ยกเลิกการติดตาม → กลับเป็นสถานะเดิม (ไม่มี = ให้ระบบเริ่มนับใหม่ตามไฟล์ที่มี)
+          if (anchor.quotationStatus !== "cancelled") return res.status(409).json({ message: "รายการนี้ไม่ได้ถูกยกเลิกการติดตาม" });
+          const c = anchor.quotationCancel || {};
+          if (!isFinance) return res.status(403).json({ message: "กู้คืนการติดตามได้เฉพาะแอดมินขึ้นไป" });
+          const prev = ["sent", "approved", "rejected", "revising"].includes(c.prevStatus) ? c.prevStatus : null;
+          Object.assign($set, { quotationStatus: prev, quotationCancel: null });
+          log = ["quotation_restored", `กู้คืนการติดตามใบเสนอราคา${c.reason ? ` (ที่เคยยกเลิกเพราะ: ${c.reason})` : ""}`];
         } else if (action === "reset") {
           if (!isFinance) return res.status(403).json({ message: "ย้อนสถานะใบเสนอราคาได้เฉพาะฝ่ายบริหาร/การเงิน" });
           Object.assign($set, {
@@ -949,7 +976,7 @@ module.exports = (router) => {
         catch (e) { console.error("❌ แยกใบเสนอราคาที่เหลือไม่สำเร็จ:", e?.message); }
       }
       // แก้ผล (reset) แล้วใบที่มีไฟล์อยู่ → เริ่มนับติดตามต่อทันที (กลับไป "รอลูกค้าตอบ") ไม่ค้างที่ "กำลังเริ่มนับ"
-      if (action === "reset") await require("../../services/quotationAutoStart").syncQuotationStartSafe({ ids: [anchor._id] });
+      if (action === "reset" || (action === "restore" && !$set.quotationStatus)) await require("../../services/quotationAutoStart").syncQuotationStartSafe({ ids: [anchor._id] });
       // 🔗 ผลที่บันทึกที่นี่ → ใบเสนอราคาในเอกสารขายของงาน (อนุมัติ/ปฏิเสธ/ย้อนกลับ) ให้ตรงกันทั้งสองฝั่ง
       const decided = $set.quotationStatus;
       if (anchor.quotationLinked && (action === "reset" || ((decided === "approved" || decided === "rejected") && ["approve", "reject", "approveRequest"].includes(action)))) {

@@ -120,7 +120,8 @@ router.patch("/map", verifyToken, async (req, res) => {
           { responsiblePersonId: uid },
           { resPerson: uid },
           { userId: uid },
-          { team: req.user?.fname },
+          // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ → ใช้รหัส (utils/personMatch.js)
+          require("../utils/personMatch").nameClause("team", "resPerson", uid, req.user?.fname),
           { "teamMembers.userId": uid },
         ],
       });

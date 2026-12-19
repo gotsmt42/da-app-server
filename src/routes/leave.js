@@ -136,6 +136,8 @@ const jobsDuring = async (doc) => {
   const from = moment.utc(`${L.dayKeyOf(doc.startDate)}T00:00:00+07:00`).toDate();
   const to = moment.utc(`${L.dayKeyOf(doc.endDate)}T00:00:00+07:00`).add(1, "day").toDate();
   const leaveDays = new Set(doc.workDates?.length ? doc.workDates : L.eachDay(doc.startDate, doc.endDate));
+  // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำ") ชื่อที่อาจถูกเขียนไว้ในงาน: ชื่อต้น หรือชื่อเต็ม (คนชื่อต้นซ้ำ) — ช่องที่มีรหัสใช้รหัส
+  const myNames = [...new Set([doc.person?.name, doc.person?.fullName].map((x) => String(x || "").trim()).filter(Boolean))];
   const list = await CalendarEvent.find({
     unscheduled: { $ne: true },
     cancelledAt: null,
@@ -143,12 +145,12 @@ const jobsDuring = async (doc) => {
     start: { $lt: to },
     $and: [
       { $or: [{ end: { $gt: from } }, { end: null, start: { $gte: from } }] },
-      { $or: [{ resPerson: uid }, { resPerson: { $in: [null, ""] }, team: doc.person.name }, { "teamMembers.userId": uid }] },
+      { $or: [{ resPerson: uid }, { resPerson: { $in: [null, ""] }, team: { $in: myNames } }, { "teamMembers.userId": uid }] },
     ],
   }).select("title site company jobNo start end status team resPerson teamMembers department startTime endTime").sort({ start: 1 }).limit(100).lean();
   return list
     .map((e) => {
-      const head = e.resPerson === uid || (!e.resPerson && e.team === doc.person.name);
+      const head = e.resPerson === uid || (!e.resPerson && myNames.includes(String(e.team || "").trim()));
       // วันของงานที่ตรงกับ "วันทำงานที่ลาจริง" (งานหลายวันอาจคร่อมวันหยุด)
       const days = L.eachDay(e.start, moment(e.end || e.start).subtract(e.end ? 1 : 0, "minute").toDate()).filter((k) => leaveDays.has(k));
       return {

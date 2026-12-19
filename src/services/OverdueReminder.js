@@ -1,4 +1,5 @@
 const moment = require("moment");
+const { uniqueNameMap } = require("../utils/personMatch");
 const CalendarEvent = require("../models/Events");
 const User = require("../models/User");
 const { sendPushToUsers, sendPushToRoles } = require("./PushNotify");
@@ -94,9 +95,9 @@ async function checkAndNotifyOverdueJobs() {
 
     if (overdueJobs.length === 0) return;
 
-    const allUsers = await User.find({}).select("fname rank role").lean();
+    const allUsers = await User.find({}).select("fname lname username rank role").lean();
     const userById = new Map(allUsers.map((u) => [u._id.toString(), u]));
-    const userByFname = new Map(allUsers.map((u) => [u.fname, u]));
+    const userByFname = uniqueNameMap(allUsers); // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ = ไม่เดา (utils/personMatch.js)
 
     // ✅ แจ้งเฉพาะช่าง — ถ้าหาผู้รับผิดชอบจริงไม่เจอ หรือดันไปตรงกับแอดมิน/manager (เช่น เป็นคนสร้าง
     // event เองแต่ไม่ได้เป็นคนรับผิดชอบ) ให้ข้าม ไม่ใช่เป้าหมายของการแจ้งเตือนนี้
@@ -221,9 +222,9 @@ async function checkAndNotifyStaleQuotations() {
     }
 
     // ✅ แจ้งผู้รับผิดชอบของแต่ละงานเป็นรายคนด้วย (เทียบ pattern เดียวกับ checkAndNotifyOverdueJobs)
-    const allUsers = await User.find({}).select("fname rank role").lean();
+    const allUsers = await User.find({}).select("fname lname username rank role").lean();
     const userById = new Map(allUsers.map((u) => [u._id.toString(), u]));
-    const userByFname = new Map(allUsers.map((u) => [u.fname, u]));
+    const userByFname = uniqueNameMap(allUsers); // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ = ไม่เดา (utils/personMatch.js)
 
     const staleByTech = new Map();
     staleJobs.forEach(({ sessions, jobId }) => {
@@ -356,9 +357,9 @@ async function checkAndNotifyOverdueContracts() {
     }
 
     // ── ผู้รับผิดชอบสัญญา — เฉพาะสัญญาของตัวเอง (ทุกตำแหน่ง) ──
-    const allUsers = await User.find({}).select("fname rank role").lean();
+    const allUsers = await User.find({}).select("fname lname username rank role").lean();
     const userById = new Map(allUsers.map((u) => [u._id.toString(), u]));
-    const userByFname = new Map(allUsers.map((u) => [u.fname, u]));
+    const userByFname = uniqueNameMap(allUsers); // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ = ไม่เดา (utils/personMatch.js)
     for (const lv of LEVELS) {
       const mine = new Map();
       lv.items.forEach((it) => {
@@ -523,9 +524,9 @@ async function checkAndNotifyExpiringContracts() {
     const sent = await send("supervisors", contracts, (p) => sendPushToRoles(SUPERVISOR_ROLES, p), false);
 
     // ── ผู้รับผิดชอบสัญญา (ทุกตำแหน่ง ยกเว้นแอดมิน/ผู้จัดการที่ได้ภาพรวมไปแล้ว) — เฉพาะสัญญาของตัวเอง ──
-    const allUsers = await User.find({}).select("fname rank role").lean();
+    const allUsers = await User.find({}).select("fname lname username rank role").lean();
     const userById = new Map(allUsers.map((u) => [u._id.toString(), u]));
-    const userByFname = new Map(allUsers.map((u) => [u.fname, u]));
+    const userByFname = uniqueNameMap(allUsers); // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ = ไม่เดา (utils/personMatch.js)
     const mine = new Map();
     contracts.forEach((c) => {
       const user = resolveResponsibleUser(c.visits, userById, userByFname);

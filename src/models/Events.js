@@ -321,7 +321,16 @@ const eventSchema = new mongoose.Schema(
     // ✅ ระบบติดตามใบเสนอราคา (quotation tracking) — แยกจาก quotationApplicable/quotationFiles
     // ด้านบนซึ่งบอกแค่ว่า "มีไฟล์ไหม" เท่านั้น ฟิลด์ชุดนี้ติดตามว่าเกิดอะไรขึ้นหลังจากอัพโหลดแล้ว
     // (ส่งลูกค้าหรือยัง / ลูกค้าอนุมัติ-ปฏิเสธ-ขอแก้ไข / ใครเป็นคนบันทึกผล / มูลค่างาน)
-    quotationStatus: { type: String, enum: ["sent", "approved", "rejected", "revising"] },
+    // 🆕 "cancelled" (19 ธ.ค. 2569 ผู้ใช้: "หน้าติดตามใบเสนอราคาให้มีปุ่มลบหรือยกเลิกรายการ เพราะบางทีอัพเดตไม่ทัน")
+    //    = ยกเลิกการติดตาม (เลิกเตือน/เอาออกจากรายการที่ต้องตาม) · กู้คืนได้ — สถานะก่อนยกเลิกเก็บที่ quotationCancel.prevStatus
+    quotationStatus: { type: String, enum: ["sent", "approved", "rejected", "revising", "cancelled"] },
+    quotationCancel: {
+      reason: { type: String, default: "" },
+      by: { type: String, default: "" },
+      byId: { type: String, default: "" },
+      at: { type: Date },
+      prevStatus: { type: String, default: null },
+    },
     /**
      * 🔗 (11 ธ.ค. 2569) ใบเสนอราคาจากระบบ (เมนูเอกสารขาย) ที่ผูกงานนี้ — quotationLinked = มีใบในระบบที่ออกแล้ว
      *    เลขที่/มูลค่า/วันที่/ยืนราคา และผลอนุมัติ/ปฏิเสธ ตามใบจริงอัตโนมัติ (services/jobLinkSync) · แนบไฟล์ภายนอกได้เหมือนเดิม

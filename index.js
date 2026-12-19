@@ -32,5 +32,8 @@ app.listen(PORT, () => {
 
 startSchedulers();
 
+// ✅ (19 ธ.ค. 2569) รายชื่อผู้ใช้สำหรับจับคู่คนในงาน (ชื่อซ้ำ → ใช้รหัส) — mongoose รอคิวจนเชื่อมต่อเสร็จเอง
+require("./src/utils/personMatch").refreshPeople().catch((e) => console.warn("⚠️ โหลดรายชื่อผู้ใช้ไม่สำเร็จ:", e.message));
+
 // ✅ (21 ต.ค. 2569) งานเก่าที่ลงจากใบแจ้งงาน → เติมเข้าหน้ารับงาน (รอฐานข้อมูลเชื่อมต่อก่อน)
 setTimeout(() => require("./src/services/dispatchJobSync").backfillDispatchIntake(), 15000);

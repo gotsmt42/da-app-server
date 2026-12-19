@@ -337,10 +337,9 @@ module.exports = (router) => {
           return res.status(404).json({ message: "ไม่พบสัญญานี้" });
         }
         const uid = String(req.userId);
-        const isContractResponsible = contractDocs.every(
-          (d) => (d.responsiblePersonId && d.responsiblePersonId === uid) ||
-                 (d.responsiblePerson && d.responsiblePerson === req.user.fname)
-        );
+        // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") จับคู่ด้วยรหัสก่อน (utils/personMatch.js)
+        const { isResponsibleSlot } = require("../../utils/personMatch");
+        const isContractResponsible = contractDocs.every((d) => isResponsibleSlot(d, uid, req.user.fname));
         if (!isContractResponsible) {
           return res.status(403).json({ message: "ย้ายครั้งที่ได้เฉพาะแอดมิน/manager หรือผู้รับผิดชอบสัญญานี้เท่านั้น" });
         }

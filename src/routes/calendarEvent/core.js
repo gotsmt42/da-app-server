@@ -570,14 +570,12 @@ module.exports = (router) => {
       // ถ้าไม่นับตรงนี้ ลูกทีมจะกรอกได้แต่กดบันทึกแล้วเด้ง 403 ทุกครั้ง = ฟีเจอร์ที่ใช้งานจริงไม่ได้เลย
       // ⚠️ นี่เป็นแค่ด่าน "มีสิทธิ์แตะงานนี้ไหม" — ข้อจำกัดอื่นยังบังคับครบเหมือนเดิมทุกข้อ (งานปิดแล้ว
       // ห้ามช่างแก้ / งานรออนุมัติห้ามแตะ / ปิดงานเองไม่ได้ ฯลฯ ดูเงื่อนไขถัดจากนี้ไป)
-      const isTeamMemberOfEvent = (existingEvent.teamMembers || []).some(
-        (m) => (m?.userId && m.userId === userId) || (m?.name && m.name === req.user.fname)
-      );
+      // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") จับคู่คนด้วยรหัสก่อน — utils/personMatch.js
+      const pm = require("../../utils/personMatch");
+      const isTeamMemberOfEvent = pm.isMember(existingEvent, userId, req.user.fname);
       const isAssigned =
-        (existingEvent.resPerson && existingEvent.resPerson === userId) ||
-        (existingEvent.team && existingEvent.team === req.user.fname) ||
-        (existingEvent.responsiblePersonId && existingEvent.responsiblePersonId === userId) ||
-        (existingEvent.responsiblePerson && existingEvent.responsiblePerson === req.user.fname) ||
+        pm.isLead(existingEvent, userId, req.user.fname) ||
+        pm.isResponsibleSlot(existingEvent, userId, req.user.fname) ||
         isTeamMemberOfEvent;
 
       // ⚠️ BUG ที่แก้: เดิมเช็คแค่ req.user.role !== "admin" ตรงนี้ (manager ที่ไม่ใช่เจ้าของ/ไม่ได้รับ
@@ -599,8 +597,7 @@ module.exports = (router) => {
        *      (ผลงานรายคนของช่างบันทึกผ่าน PUT /:id/worker-value แยกกัน ไม่รวมกัน)
        */
       if (req.body && typeof req.body === "object") {
-        const isResponsibleUser = (existingEvent.responsiblePersonId && String(existingEvent.responsiblePersonId) === String(userId))
-          || (existingEvent.responsiblePerson && existingEvent.responsiblePerson === req.user.fname);
+        const isResponsibleUser = pm.isResponsibleSlot(existingEvent, userId, req.user.fname);
         if (req.body.jobValue !== undefined && !isAdminOrManager && !can(req.user, "editContracts") && !isResponsibleUser) delete req.body.jobValue;
         if (!isAdminOrManager && !isResponsibleUser) ["workValue", "workValueVatIncluded", "workValueSource"].forEach((k) => { delete req.body[k]; });
       }

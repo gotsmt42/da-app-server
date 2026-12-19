@@ -49,7 +49,12 @@ function collectFiles(sessions) {
 
 /** ลายนิ้วมือของชุดไฟล์ + การตั้งค่า "ต้องมี/ไม่ต้องมี" — เปลี่ยนเมื่อไหร่ต้องตรวจใหม่ */
 function filesKey(sessions) {
-  const a = sessions[0] || {};
+  // 🐛 (19 ธ.ค. 2569 ผู้ใช้: "บางทีช่างกดขอปิดงานไม่ได้ ขึ้นไม่สำเร็จ") เดิมใช้ sessions[0] ตามลำดับที่ query คืนมา —
+  //    POST /close-check กับ PUT /:id ดึงรายการวันคนละแบบ (ไม่ได้ sort) งานหลายวันที่ตั้ง "ต้องมีเอกสาร" ไม่เท่ากันทุกวัน
+  //    จึงได้ key ไม่ตรงกัน → PUT ตอบ "ต้องตรวจเอกสารใหม่" ทุกครั้ง กดกี่รอบก็ไม่ผ่าน
+  //    เรียงตาม _id ก่อนเสมอ — ทั้งสองฝั่งได้วันเดียวกันเป็นตัวตั้งค่า
+  const ordered = [...sessions].sort((x, y) => String(x?._id || "").localeCompare(String(y?._id || "")));
+  const a = ordered[0] || {};
   const parts = collectFiles(sessions).map((f) => `${f.slot}|${f.fileUrl}`).sort();
   SLOTS.forEach((s) => s.applicable && parts.push(`${s.applicable}=${a[s.applicable]}`));
   parts.push("rules-v2"); // เปลี่ยนเกณฑ์ตรวจ = ผลเดิมใช้ไม่ได้ ต้องตรวจใหม่

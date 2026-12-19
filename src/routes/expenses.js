@@ -47,7 +47,8 @@ const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
  * ชื่อที่ใช้อ้างถึงคน = ชื่อต้นอย่างเดียว ตามแบบแผนทั้งระบบ (ดูเหตุผลเต็มที่ personName ใน routes/dispatch.js)
  * ⚠️ การจับคู่คนในระบบนี้ใช้ userId เสมอ ชื่อมีไว้แสดงผลเท่านั้น
  */
-const personName = (u) => String(u?.fname || "").trim() || u?.username || "ไม่ทราบชื่อ";
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำ") เฉพาะคนที่ชื่อต้นซ้ำ = ชื่อต้น + นามสกุล (utils/personMatch.js) — ตรงกับชื่อที่ลงในงาน
+const personName = (u) => require("../utils/personMatch").displayNameOf(u) || u?.username || "ไม่ทราบชื่อ";
 
 const actor = (req) => ({
   userId: String(req.user?._id || req.userId || ""),
@@ -936,13 +937,15 @@ router.get("/jobs", verifyToken, async (req, res) => {
   try {
     const uid = String(req.userId || "");
     const fname = req.user?.fname || "";
+    const pm = require("../utils/personMatch");
     const base = { unscheduled: { $ne: true }, department: { $in: [DEPARTMENT.SERVICE, null] } };
     const and = [];
     if (!can(req.user, "viewAllJobs")) {
       and.push({ $or: [
         { userId: uid },
         ...effectiveResponsibleOrClauses(uid, fname),
-        { team: fname }, { resPerson: uid }, { "teamMembers.userId": uid }, { "teamMembers.name": fname },
+        // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ → ใช้รหัส (utils/personMatch.js)
+        pm.nameClause("team", "resPerson", uid, fname), { resPerson: uid }, { "teamMembers.userId": uid }, pm.memberNameClause(uid, fname),
       ] });
     }
     const q = String(req.query.q || "").trim().slice(0, 80);

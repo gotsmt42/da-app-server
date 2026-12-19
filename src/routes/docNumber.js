@@ -49,15 +49,8 @@ router.post("/next", verifyToken, async (req, res) => {
         .select("userId resPerson team responsiblePersonId responsiblePerson teamMembers").lean();
       if (!ev) return res.status(404).json({ message: "ไม่พบงานที่อ้างอิง" });
       const uid = String(req.userId);
-      const isRelated =
-        String(ev.userId) === uid ||
-        (ev.resPerson && ev.resPerson === uid) ||
-        (ev.team && ev.team === req.user.fname) ||
-        (ev.responsiblePersonId && ev.responsiblePersonId === uid) ||
-        (ev.responsiblePerson && ev.responsiblePerson === req.user.fname) ||
-        (ev.teamMembers || []).some(
-          (m) => (m?.userId && m.userId === uid) || (m?.name && m.name === req.user.fname)
-        );
+      // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") ใช้ตัวเช็คกลาง — จับคู่คนด้วยรหัสก่อน (utils/personMatch.js)
+      const isRelated = require("./calendarEvent/shared").isJobParticipant(ev, uid, req.user.fname);
       if (!isRelated) {
         return res.status(403).json({ message: "ออกเลขที่เอกสารได้เฉพาะงานที่คุณเกี่ยวข้องเท่านั้น" });
       }

@@ -75,11 +75,15 @@ const attendanceSchema = new mongoose.Schema(
       // ✅ (17 ธ.ค. 2569 ผู้ใช้: "งานไหนออกงานแล้วไม่จบ ให้ระบุแนวทางแก้ไขด้วย") — เฉพาะผลที่ยังไม่จบ
       solution: { type: String, default: "" },
       // done = ทำงานเสร็จแล้ว · continue = รอดำเนินการต่อ · waiting_parts = รออะไหล่
-      result: { type: String, enum: ["", "done", "continue", "waiting_parts"], default: "" },
+      // on_plan = (19 ธ.ค. 2569 ผู้ใช้: "ถ้างานนี้มีลงเข้าหลายวันแล้วเหลือวันเข้างานอีก ต้องมี 4 นะ ให้ดูสอดคล้อง และสมบูรณ์") งานหลายวันทำตามแผนแล้ว เข้าต่อวันถัดไปตามตาราง — ไม่ใช่งานค้าง
+      result: { type: String, enum: ["", "done", "continue", "waiting_parts", "on_plan"], default: "" },
       // ✅ Service Report ที่แนบตอนเช็คเอาต์ — เก็บเข้า "เอกสารประจำงาน" (Events.reportFiles) ใช้ขอปิดงานได้ทันที
       reports: [photoSchema],
       // ✅ (17 ธ.ค. 2569) ลืมกดออกงาน → ลงเวลาออกย้อนหลังเอง (at = เวลาที่ช่างระบุ · recordedAt = เวลาที่กดจริง)
       late: { type: Boolean, default: false },
+      // ✅ (19 ธ.ค. 2569 ผู้ใช้: "บันทึกโลเคชั่นการออกงานแต่ละวัน แบบเดียวกับเข้างาน และรายงานว่าตรงกับจุดเข้างานไหม")
+      //    ระยะจากจุดที่กดเข้างานของวันนั้น (เมตร) — มีเมื่อได้พิกัดทั้งตอนเข้าและตอนออก
+      fromInM: Number,
       recordedAt: Date,
       editedAt: Date, // แก้สรุปหลังออกงาน (ภายใน 24 ชม.)
     },

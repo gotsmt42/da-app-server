@@ -45,9 +45,11 @@ router.get("/", verifyToken, async (req, res) => {
     const userId = req.userId;
 
     // ── งาน — การมองเห็นเท่ากับหน้าตารางงาน/การดำเนินงาน ────────────────────
+    const pm = require("../utils/personMatch");
     const ownJobClauses = [
       { resPerson: userId }, { userId }, { responsiblePersonId: userId },
-      { team: req.user?.fname }, { responsiblePerson: req.user?.fname },
+      // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ → ใช้รหัส (utils/personMatch.js)
+      pm.nameClause("team", "resPerson", userId, req.user?.fname), pm.nameClause("responsiblePerson", "responsiblePersonId", userId, req.user?.fname),
     ];
     const jobVisibility = can(req.user, "viewAllJobs") ? {} : { $or: ownJobClauses };
     const jobMatch = {

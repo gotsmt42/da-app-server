@@ -29,6 +29,8 @@ const verifyToken = require("../middleware/auth");
 const { can, SUPERVISOR_ROLES, effectiveCapabilities } = require("../config/roles");
 const { sendPushToUsers, sendPushToRoles } = require("../services/PushNotify");
 const { resolveMapUrl } = require("../services/mapEmbed");
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") จับคู่คนด้วยรหัสก่อน — utils/personMatch.js
+const { isLead, isResponsibleSlot, isMember } = require("../utils/personMatch");
 const { covers, coveringSibling, moveSitePhotos, healOffSchedule, rangeLabel } = require("../services/attendanceSession");
 
 /** ✅ (11 พ.ย. 2569) ก่อนส่งบันทึกเข้างาน — ย้ายบันทึกที่อยู่ผิดช่วงวันของงานเดียวกันไปช่วงที่ถูก (ดู services/attendanceSession.js) */
@@ -45,6 +47,8 @@ async function healGroups(jobGroupIds) {
 }
 
 const router = express.Router();
+// ออกงานห่างจุดเข้างานไม่เกินนี้ = ถือว่าตรงจุดเดิม (เผื่อความคลาดเคลื่อน GPS ในอาคาร)
+const SAME_SPOT_M = 300;
 
 const CLOSED = "ดำเนินการเสร็จสิ้น";
 
@@ -58,12 +62,7 @@ const approverRanks = () => effectiveCapabilities().approveJobs || SUPERVISOR_RO
 const isParticipant = (ev, user, userId) => {
   const uid = String(userId || "");
   const fname = user?.fname || "";
-  return Boolean(
-    (ev.resPerson && String(ev.resPerson) === uid) ||
-    (ev.responsiblePersonId && String(ev.responsiblePersonId) === uid) ||
-    (fname && (ev.team === fname || ev.responsiblePerson === fname)) ||
-    (ev.teamMembers || []).some((m) => (m?.userId && String(m.userId) === uid) || (fname && m?.name === fname))
-  );
+  return Boolean(isLead(ev, uid, fname) || isResponsibleSlot(ev, uid, fname) || isMember(ev, uid, fname));
 };
 
 /**
@@ -72,18 +71,14 @@ const isParticipant = (ev, user, userId) => {
  */
 const isTeamHead = (ev, user, userId) =>
   Boolean(
-    (ev.resPerson && String(ev.resPerson) === String(userId)) ||
-    (user?.fname && ev.team === user.fname) ||
-    (!ev.team && !ev.resPerson && (
-      (ev.responsiblePersonId && String(ev.responsiblePersonId) === String(userId)) ||
-      (user?.fname && ev.responsiblePerson === user.fname)
-    ))
+    isLead(ev, userId, user?.fname || "") ||
+    (!ev.team && !ev.resPerson && isResponsibleSlot(ev, userId, user?.fname || ""))
   );
 /** ✅ (4 พ.ย. 2569 ผู้ใช้: "การบันทึกเข้างาน ให้แยกทุกคนต้องกดเข้างานเองด้วย แยกเป็นบุคคล ไม่ต้องแค่หัวหน้าทีม")
  *    ผู้ปฏิบัติงานทุกคน (หัวหน้าทีม + ลูกทีม) บันทึกเข้างานของตัวเอง — 1 บันทึกต่อคนต่อวัน */
 const isOnTeam = (ev, user, userId) =>
   isTeamHead(ev, user, userId) ||
-  (ev.teamMembers || []).some((m) => (m?.userId && String(m.userId) === String(userId)) || (user?.fname && m?.name === user.fname));
+  isMember(ev, userId, user?.fname || "");
 const membersOf = (ev) => [...new Set((ev.teamMembers || []).map((m) => m?.name).filter((n) => n && n !== ev.team))];
 
 /**
@@ -563,8 +558,9 @@ router.post("/check-in", verifyToken, async (req, res) => {
  *   • สรุปผลรายคน — ไม่ปิดงานแทนทีม (ปิดงานยังผ่านขั้นตอนขอปิดงานเดิม)
  *   • แจ้งผู้รับผิดชอบงาน + หัวหน้า (งานยังไม่จบ/รออะไหล่ ขึ้นต้นด้วย ⚠)
  */
-const RESULT_TEXT = { done: "งานจบ", continue: "งานยังไม่จบ", waiting_parts: "รออะไหล่" };
-const RESULT_ICON = { done: "✅", continue: "⏳", waiting_parts: "🔧" };
+// on_plan (19 ธ.ค. 2569 ผู้ใช้: "ถ้างานนี้มีลงเข้าหลายวันแล้วเหลือวันเข้างานอีก ต้องมี 4 นะ ให้ดูสอดคล้อง และสมบูรณ์") — งานหลายวันทำตามแผน · ไม่ใช่งานค้าง
+const RESULT_TEXT = { done: "งานจบ", continue: "งานยังไม่จบ", waiting_parts: "รออะไหล่", on_plan: "ทำต่อตามแผน" };
+const RESULT_ICON = { done: "✅", continue: "⏳", waiting_parts: "🔧", on_plan: "📅" };
 const LATE_MAX_DAYS = 30;
 const txt = (v, max) => (typeof v === "string" ? v.trim().slice(0, max + 1) : "");
 /** ตรวจผล/สรุป/เหตุผล/แนวทางแก้ไข/อะไหล่ — คืน { error } หรือ { result, summary, issues, solution, partsNeeded }
@@ -573,7 +569,7 @@ function readOutcome(body = {}) {
   const result = String(body.result || "");
   const summary = txt(body.summary, 2000);
   const issues = result === "done" ? "" : txt(body.issues, 1000);
-  const solution = result === "done" ? "" : txt(body.solution, 1000);
+  const solution = result === "done" || result === "on_plan" ? "" : txt(body.solution, 1000);
   const partsNeeded = result === "waiting_parts" ? txt(body.partsNeeded, 1000) : "";
   if (!RESULT_TEXT[result]) return { error: "เลือกผลการทำงาน (งานจบ / งานยังไม่จบ / รออะไหล่)" };
   if (!summary || summary.length > 2000) return { error: "สรุปงานวันนี้ 1–2,000 ตัวอักษร" };
@@ -626,6 +622,10 @@ router.post("/:id/check-out", verifyToken, async (req, res) => {
     // ตำแหน่งตอนออก (ไม่บังคับ) — ลงย้อนหลังไม่บันทึกพิกัด เพราะไม่ใช่ตำแหน่ง ณ เวลานั้น
     const stamp = late ? { gps: "unavailable" } : readStamp(req.body, row.site?.lat != null ? row.site : null);
     delete stamp.at;
+    // 📍 (19 ธ.ค. 2569) ออกงานตรงจุดเข้างานไหม — เทียบกับพิกัดตอนกดเข้างานของวันนั้น
+    if (stamp.gps === "ok" && row.checkIn?.gps === "ok" && Number.isFinite(row.checkIn.lat) && Number.isFinite(row.checkIn.lng)) {
+      stamp.fromInM = haversineM({ lat: row.checkIn.lat, lng: row.checkIn.lng }, { lat: stamp.lat, lng: stamp.lng });
+    }
 
     const checkOut = { ...stamp, at, ...out, photos, late, recordedAt: now };
     const attendance = await Attendance.findOneAndUpdate(
@@ -635,7 +635,11 @@ router.post("/:id/check-out", verifyToken, async (req, res) => {
     ).lean();
     if (!attendance) return res.status(409).json({ message: "ข้อมูลเข้างานเปลี่ยนแล้ว — โหลดใหม่อีกครั้ง" });
 
-    const where = late ? " · ลงเวลาออกย้อนหลัง" : stamp.distanceM != null ? ` · ห่างหน้างาน ${distText(stamp.distanceM)}` : "";
+    const where = late ? " · ลงเวลาออกย้อนหลัง" : [
+      stamp.distanceM != null ? `ห่างหน้างาน ${distText(stamp.distanceM)}` : "",
+      stamp.fromInM != null ? (stamp.fromInM <= SAME_SPOT_M ? "ตรงจุดเข้างาน" : `⚠ ห่างจุดเข้างาน ${distText(stamp.fromInM)}`) : "",
+      stamp.gps !== "ok" ? "ไม่มีพิกัด GPS" : "",
+    ].filter(Boolean).map((t) => ` · ${t}`).join("");
     const detail = [`ออกงาน${where}`, RESULT_TEXT[out.result], out.summary, out.issues && `เหตุผล: ${out.issues}`, out.solution && `แนวทางแก้ไข: ${out.solution}`, out.partsNeeded && `อะไหล่: ${out.partsNeeded}`].filter(Boolean).join(" · ");
     const log = { userId: String(req.userId), userName: row.userName, action: "check_out", timestamp: now, detail: detail.slice(0, 1500) };
     const after = markAfter(photoIds);
@@ -654,7 +658,7 @@ router.post("/:id/check-out", verifyToken, async (req, res) => {
     //    ✅ งานจบ · ⏳ งานยังไม่จบ · 🔧 รออะไหล่ · kind = checkout-<ผล> ให้กระดิ่งในแอปใช้ไอคอน/สีตามผล
     const pushBase = {
       title: `${RESULT_ICON[out.result]} ${RESULT_TEXT[out.result]} · ${row.userName || "ช่าง"} ออกงาน ${late ? thTime(at) : new Date(at).toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" })} น.${late ? " (ลงย้อนหลัง)" : ""}`,
-      body: [row.jobLabel, out.partsNeeded ? `อะไหล่: ${out.partsNeeded}` : out.issues ? `ยังไม่จบเพราะ: ${out.issues}` : out.summary, out.solution && `แนวทางแก้ไข: ${out.solution}`].filter(Boolean).join("\n").slice(0, 240),
+      body: [row.jobLabel, where.replace(/^ · /, ""), out.partsNeeded ? `อะไหล่: ${out.partsNeeded}` : out.issues ? `ยังไม่จบเพราะ: ${out.issues}` : out.summary, out.solution && `แนวทางแก้ไข: ${out.solution}`].filter(Boolean).join("\n").slice(0, 240),
       tag: `attendance-out-${row._id}`,
       kind: `checkout-${out.result}`,
     };

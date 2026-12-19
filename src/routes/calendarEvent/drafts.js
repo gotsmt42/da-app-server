@@ -304,11 +304,13 @@ module.exports = (router) => {
       const manager = can(req.user, "assignDispatch") || can(req.user, "editAnyJob");
       const uid = String(req.userId);
       const fname = req.user?.fname || "";
+      const pm = require("../../utils/personMatch");
       const query = manager ? { intakeAt: { $ne: null } } : {
         intakeAt: { $ne: null },
         $or: [
           { userId: req.userId }, { responsiblePersonId: uid }, { resPerson: req.userId },
-          ...(fname ? [{ responsiblePerson: fname }, { team: fname }] : []),
+          // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ → ใช้รหัส (utils/personMatch.js)
+          ...(fname ? [pm.nameClause("responsiblePerson", "responsiblePersonId", uid, fname), pm.nameClause("team", "resPerson", uid, fname)] : []),
         ],
       };
       await backfillDispatchIntake();
@@ -341,10 +343,10 @@ module.exports = (router) => {
               // ✅ หัวหน้าทีม + ลูกทีม เห็นแผนงานล่วงหน้าที่ตัวเองมีชื่ออยู่ด้วย — ต้องตรงกับ GET /event-op
               // (ดูเหตุผลที่ jobParticipantViewClauses ที่นั่น) ไม่งั้นหน้าการดำเนินงานจะเห็นงานที่ลงตาราง
               // แล้วแต่ไม่เห็นแผนงานล่วงหน้าของงานเดียวกัน
-              { team: req.user.fname },
+              require("../../utils/personMatch").nameClause("team", "resPerson", userId, req.user.fname),
               { resPerson: userId },
               { "teamMembers.userId": userId },
-              { "teamMembers.name": req.user.fname },
+              require("../../utils/personMatch").memberNameClause(userId, req.user.fname),
             ] };
 
       // ✅ งานวางแผนล่วงหน้าก็แยกแผนกเหมือนกัน

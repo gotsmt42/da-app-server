@@ -30,15 +30,8 @@ const clean = (v) => String(v ?? "").trim();
 const actorName = (u) => [u?.fname, u?.lname].filter(Boolean).join(" ") || u?.username || "";
 const actor = (req) => ({ userId: String(req.userId || ""), name: actorName(req.user) });
 
-function isJobParticipant(event, userId, fname) {
-  const uid = String(userId);
-  return String(event.userId) === uid
-    || (event.resPerson && event.resPerson === uid)
-    || (event.team && event.team === fname)
-    || (event.responsiblePersonId && event.responsiblePersonId === uid)
-    || (event.responsiblePerson && event.responsiblePerson === fname)
-    || (event.teamMembers || []).some((m) => (m?.userId && m.userId === uid) || (m?.name && m.name === fname));
-}
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") ใช้ตัวเช็คกลางตัวเดียวกับงาน — จับคู่คนด้วยรหัสก่อน (utils/personMatch.js)
+const { isJobParticipant } = require("./calendarEvent/shared");
 const canFinanceEvent = (req, event) => can(req.user, "editFinance") || isJobParticipant(event, req.userId, req.user?.fname);
 
 async function customerOf(event, override = {}) {

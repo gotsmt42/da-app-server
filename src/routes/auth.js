@@ -169,6 +169,19 @@ const bcrypt = require("bcryptjs");
  * ⚠️ role ต้องอยู่ใน ALL_ROLES เท่านั้น — กันสร้าง role มั่วที่ไม่มีในตารางสิทธิ์ ซึ่งจะกลายเป็นบัญชี
  * ที่ระบบไม่รู้จักแล้วถูกปฏิเสธเงียบๆ ทุกหน้า (บั๊กแบบที่ config/roles.js ตั้งใจกำจัด)
  */
+/**
+ * 🐛 (19 ธ.ค. 2569 ผู้ใช้: "ค้นหาช่างไม่เจอบางที หรือชื่อซ้ำแล้วระบบงง")
+ * งานเก็บผู้ปฏิบัติงาน/ผู้รับผิดชอบเป็น "ชื่อต้น" (fname) — ชื่อต้นซ้ำกัน 2 คน ระบบแยกไม่ออกว่างานเป็นของใคร
+ * (เลือกแถวไหนก็ได้ค่าเดียวกัน · ผูก ID ผิดคน · งานของฉันโผล่ผิดคน) → ห้ามตั้งชื่อต้นซ้ำกับคนอื่น (ไม่สนตัวพิมพ์เล็ก/ใหญ่ · ตัดช่องว่าง)
+ */
+const escRe = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function fnameTakenBy(fname, exceptId) {
+  const n = String(fname || "").trim();
+  if (!n) return null;
+  return User.findOne({ fname: new RegExp(`^\\s*${escRe(n)}\\s*$`, "i"), ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select("fname lname username").lean();
+}
+const dupNameMsg = (n, other) => `ชื่อ “${String(n).trim()}” ซ้ำกับ ${[other.fname, other.lname].filter(Boolean).join(" ")} (@${other.username}) — ระบบใช้ชื่อนี้แยกคนในงาน กรุณาใส่ชื่อที่ไม่ซ้ำ เช่น เติมชื่อเล่นหรืออักษรย่อนามสกุล`;
+
 router.post("/signup", verifyToken, requireCap("manageAll"), async (req, res) => {
   try {
     const { username, password, email, fname, lname, tel } = req.body;
@@ -191,11 +204,14 @@ router.post("/signup", verifyToken, requireCap("manageAll"), async (req, res) =>
       });
     }
 
+    const taken = await fnameTakenBy(fname);
+    if (taken) return res.status(409).json({ err: dupNameMsg(fname, taken), message: dupNameMsg(fname, taken) });
+
     const user = new User({
       username,
       password, // ✅ ส่งรหัสผ่านตรงๆ Mongoose จะเข้ารหัสให้
       email,
-      fname,
+      fname: String(fname || "").trim(),
       lname,
       tel,
       rank: wantedRole,                          // Rank — ตำแหน่งในองค์กร
@@ -204,6 +220,7 @@ router.post("/signup", verifyToken, requireCap("manageAll"), async (req, res) =>
     });
 
     await user.save();
+    require("../utils/personMatch").refreshPeople().catch(() => {}); // 🔁 (19 ธ.ค. 2569) รายชื่อจับคู่คนในงานอัปเดตทันที
 
     res.status(201).json({ message: "สมัครสมาชิกสำเร็จ!" });
   } catch (err) {
@@ -298,7 +315,7 @@ router.put(
       // ⚠️ สร้าง object แบบใส่เฉพาะช่องที่ส่งมาจริง — เดิมยัด { fname, lname, tel, role } ทั้งก้อน
       // ทำให้ช่องที่ผู้ใช้ไม่ได้ส่งมาถูกเขียนทับเป็น undefined โดยไม่ตั้งใจ
       const newUser = {};
-      if (fname !== undefined) newUser.fname = fname;
+      if (fname !== undefined) newUser.fname = String(fname || "").trim();
       if (lname !== undefined) newUser.lname = lname;
       if (tel !== undefined) newUser.tel = tel;
       // ✅ ตำแหน่งเฉพาะบุคคล (jobTitle) แก้ไขได้จากหน้าบัญชีของตัวเอง — ใช้พิมพ์ใต้ชื่อในเอกสาร
@@ -313,6 +330,11 @@ router.put(
       const existingUser = await User.findById(userId);
       if (!existingUser) {
         return res.status(404).json({ message: "ไม่พบผู้ใช้ที่ต้องการแก้ไข" });
+      }
+      // 🐛 (19 ธ.ค. 2569) ชื่อต้นห้ามซ้ำ — ตรวจเฉพาะตอนเปลี่ยนชื่อ (คนที่ชื่อซ้ำอยู่แล้วยังแก้เบอร์/รูปของตัวเองได้)
+      if (newUser.fname !== undefined && newUser.fname.toLowerCase() !== String(existingUser.fname || "").trim().toLowerCase()) {
+        const taken = await fnameTakenBy(newUser.fname, existingUser._id);
+        if (taken) return res.status(409).json({ message: dupNameMsg(newUser.fname, taken), err: dupNameMsg(newUser.fname, taken) });
       }
 
       /**
@@ -456,6 +478,7 @@ router.put(
         return res.status(404).send("User not found");
       }
 
+      require("../utils/personMatch").refreshPeople().catch(() => {}); // 🔁 (19 ธ.ค. 2569) รายชื่อจับคู่คนในงานอัปเดตทันที
       res.status(200).json({ user: publicUser(updatedUser) });
     } catch (err) {
       res.status(500).send(err.message);
@@ -491,6 +514,7 @@ router.delete("/user/:id", verifyToken, requireCap("manageAll"), async (req, res
     }
 
     const deletedUser = await User.findByIdAndDelete(userId);
+    require("../utils/personMatch").refreshPeople().catch(() => {}); // 🔁 (19 ธ.ค. 2569) รายชื่อจับคู่คนในงานอัปเดตทันที
 
     if (!deletedUser) {
       return res.status(404).json({ message: "ไม่พบผู้ใช้ที่ต้องการลบ" });

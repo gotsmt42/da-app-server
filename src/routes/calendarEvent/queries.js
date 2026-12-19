@@ -47,11 +47,13 @@ module.exports = (router) => {
       // 🐛 ที่แก้: ก่อนหน้านี้หัวหน้าทีม (team/resPerson) พึ่ง fallback ใน effectiveResponsibleOrClauses
       // อย่างเดียว พอไปอุดบั๊ก fallback (ให้ทำงานเฉพาะงานที่ยังไม่มอบหมาย) หัวหน้าทีมของงานที่มอบหมาย
       // ผู้รับผิดชอบเป็นคนอื่นไว้แล้ว เลยหลุดหายไปจากหน้าการดำเนินงานโดยไม่ตั้งใจ
+      // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") ช่องที่ผูกรหัสไว้ = ใช้รหัส · ชื่อใช้กับงานเก่าที่ไม่มีรหัส (utils/personMatch.js)
+      const { nameClause, memberNameClause } = require("../../utils/personMatch");
       const jobParticipantViewClauses = [
-        { team: req.user.fname },
+        nameClause("team", "resPerson", userId, req.user.fname),
         { resPerson: userId },
         { "teamMembers.userId": userId },
-        { "teamMembers.name": req.user.fname },
+        memberNameClause(userId, req.user.fname),
       ];
       // ✅ ?scope=responsible — โหมดเข้มงวดสำหรับหน้า "ภาพรวมงาน" โดยเฉพาะ: เห็นเฉพาะงานที่ระบุตัวเอง
       // เป็น "ผู้รับผิดชอบหลัก" ไว้ตรงๆ ไม่อิงทีมที่เข้างาน/ลูกทีม และไม่รวมงานที่ยังไม่มอบหมาย
@@ -82,7 +84,8 @@ module.exports = (router) => {
       *    closeRequested/approvalStatus ถ้าขาดตัวใดตัวหนึ่ง ตัวเลข "ค้างงาน" จะเพี้ยนเงียบๆ
       */
       const SLIM_FIELDS = "status start end allDay date system company site title team time "
-        + "jobGroupId closeRequested approvalStatus responsiblePerson userId "
+        // ✅ (19 ธ.ค. 2569 ผู้ใช้: "ผู้รับผิดชอบงานเบิกงานนั้นได้ · ค้นหาแล้วไม่ขึ้น") รหัสผู้รับผิดชอบ/หัวหน้าทีม — ตัวเลือกงาน (JobCalendarPicker) ใช้ตัดสินว่า "งานของฉัน"
+        + "jobGroupId closeRequested approvalStatus responsiblePerson responsiblePersonId resPerson userId "
         // ✅ (4 พ.ย. 2569) รายงานรายช่าง — ใครเข้างานไหน มูลค่าต่อครั้ง (ฟิลด์เล็ก ไม่กระทบขนาดมาก)
         // ✅ (17 พ.ย. 2569) workerValues = มูลค่างานรายคน · workValueBy = ยอดแบบเดิมที่ช่างลงไว้ (นับให้คนที่ลง)
         // ✅ (17 พ.ย. 2569 ผู้ใช้: "ความครบของข้อมูลควรมีมากกว่านี้") ความครบของงานในรายงานรายช่าง —
@@ -189,8 +192,9 @@ module.exports = (router) => {
       const query = isAdminOrManager
         ? { unscheduled: { $ne: true } }
         : { unscheduled: { $ne: true }, $or: [
-            { resPerson: userId }, { team: req.user.fname }, { userId: userId },
-            { responsiblePersonId: userId }, { responsiblePerson: req.user.fname },
+            // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ → ใช้รหัส (utils/personMatch.js)
+            { resPerson: userId }, require("../../utils/personMatch").nameClause("team", "resPerson", userId, req.user.fname), { userId: userId },
+            { responsiblePersonId: userId }, require("../../utils/personMatch").nameClause("responsiblePerson", "responsiblePersonId", userId, req.user.fname),
           ] };
 
       const events = await findEvents(query, {
@@ -366,8 +370,7 @@ module.exports = (router) => {
         const userId = req.userId;
         const isAllResponsible = targetEvents.length === eventIds.length && targetEvents.every((e) =>
           (!e.contractGroupId || onlyJobValue) && (
-            (e.responsiblePersonId && e.responsiblePersonId === userId) ||
-            (e.responsiblePerson && e.responsiblePerson === req.user.fname)
+            require("../../utils/personMatch").isResponsibleSlot(e, userId, req.user.fname)
           )
         );
         if (!isAllResponsible) {

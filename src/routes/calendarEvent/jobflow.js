@@ -38,15 +38,12 @@ function pickJobInfo(body = {}) {
 const personName = (u) => [u?.fname, u?.lname].filter(Boolean).join(" ") || u?.username || "ผู้ใช้";
 const groupFilter = (ev) => (ev.jobGroupId ? { jobGroupId: ev.jobGroupId } : { _id: ev._id });
 
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") จับคู่คนด้วยรหัสก่อน — utils/personMatch.js
+const { isLead, isResponsibleSlot, isMember } = require("../../utils/personMatch");
 const isParticipant = (ev, user, userId) => {
   const uid = String(userId || "");
   const fname = user?.fname || "";
-  return (
-    (ev.resPerson && String(ev.resPerson) === uid) ||
-    (ev.responsiblePersonId && String(ev.responsiblePersonId) === uid) ||
-    (fname && (ev.team === fname || ev.responsiblePerson === fname)) ||
-    (ev.teamMembers || []).some((m) => (m?.userId && String(m.userId) === uid) || (fname && m?.name === fname))
-  );
+  return Boolean(isLead(ev, uid, fname) || isResponsibleSlot(ev, uid, fname) || isMember(ev, uid, fname));
 };
 
 /**
@@ -59,12 +56,12 @@ const isParticipant = (ev, user, userId) => {
 const isResponsibleOf = (ev, user, userId) => {
   const uid = String(userId || "");
   const fname = user?.fname || "";
-  return Boolean((ev.responsiblePersonId && String(ev.responsiblePersonId) === uid) || (fname && ev.responsiblePerson === fname));
+  return isResponsibleSlot(ev, uid, fname);
 };
 const isHeadOf = (ev, user, userId) => {
   const uid = String(userId || "");
   const fname = user?.fname || "";
-  return Boolean((ev.resPerson && String(ev.resPerson) === uid) || (fname && ev.team === fname));
+  return isLead(ev, uid, fname);
 };
 const hasResponsible = (ev) => Boolean(ev.responsiblePersonId || ev.responsiblePerson);
 /** คนที่กดรับทราบ/ปฏิเสธ/ยืนยันนัดหมายได้ */

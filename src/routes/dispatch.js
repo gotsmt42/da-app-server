@@ -58,7 +58,8 @@ const actor = (req) => ({
  * ⚠️ ห้ามเปลี่ยนไปใช้ชื่อเต็มทั้งระบบแทน — จะต้องไล่แก้จุดจับคู่ทุกจุดพร้อมกันและข้อมูลเก่าทั้งหมด
  * ให้ฝั่งใบแจ้งงานทำตามแบบแผนเดิมของระบบง่ายกว่าและเสี่ยงน้อยกว่ามาก
  */
-const personName = (u) => String(u?.fname || "").trim() || u?.username || "ไม่ทราบชื่อ";
+// 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") ชื่อต้นเหมือนเดิม — เฉพาะคนที่ชื่อต้นซ้ำกับคนอื่นได้ชื่อต้น + นามสกุล (utils/personMatch.js)
+const personName = (u) => require("../utils/personMatch").displayNameOf(u) || u?.username || "ไม่ทราบชื่อ";
 
 const buddhistYear = () => new Date().getFullYear() + 543;
 
