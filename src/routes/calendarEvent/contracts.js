@@ -22,6 +22,7 @@ const mongoose = require("mongoose");
 const { ALLOWED_IMAGE_TYPES } = require("../../config/upload");
 const { syncGroupsOf, syncGroupResponsible } = require("../../services/groupResponsible");
 const { totalRoundsOf } = require("../../utils/contractVisits");
+const ML = require("../../services/moneyLog");
 
 // ✅ ค่าแผนกที่ยอมรับได้ — อ่านจากตารางกลาง (config/roles.js) ไม่ hardcode สตริงซ้ำ เพื่อให้เพิ่มแผนก
 // ใหม่ในอนาคตแก้ที่เดียวแล้วมีผลทั้ง schema/route/หน้าจอพร้อมกัน
@@ -84,6 +85,11 @@ module.exports = (router) => {
       }
 
       const contractGroupId = crypto.randomUUID();
+      // 💰 (20 ธ.ค. 2569 ERP เฟส 7) รวมงานเป็นสัญญา = มูลค่าเดิมของแต่ละงานถูกแทนด้วยมูลค่าสัญญา — เก็บค่าเดิมไว้ก่อน
+      const mergedValues = jobValue != null && jobValue !== ""
+        ? events.filter((e) => e.jobValue != null && Number(e.jobValue) !== Number(jobValue))
+          .map((e) => ({ label: `มูลค่างานเดิม ${ML.jobRefLabel(e)}`, from: ML.FORMAT.money(e.jobValue), to: `มูลค่าสัญญา ${ML.FORMAT.money(jobValue)}` }))
+        : [];
       // ✅ เรียง "ครั้งที่" ตามวันที่เริ่มเร็วสุดของแต่ละกลุ่ม (ไม่ใช่ตามลำดับที่เลือกในหน้าจอ)
       const sortedRounds = rounds.slice().sort((a, b) => {
         const aStart = Math.min(...a.map((id) => new Date(eventsById.get(String(id)).start).getTime()));
@@ -138,6 +144,7 @@ module.exports = (router) => {
       if (await syncGroupsOf(updated)) {
         updated = await CalendarEvent.find({ _id: { $in: updated.map((e) => e._id) } });
       }
+      await ML.record(req, { kind: "contract", refId: contractGroupId, refLabel: ML.jobRefLabel({ contractNo, title: events[0].title, site: events[0].site, company: events[0].company }), url: `/operation/${updated[0]?._id}`, changes: mergedValues });
       res.json({ events: updated, contractGroupId });
     } catch (error) {
       console.error("❌ Error merging events into contract:", error);
@@ -553,6 +560,11 @@ module.exports = (router) => {
         { contractGroupId },
         logEntry ? { $set: setFields, $push: { activityLog: logEntry } } : { $set: setFields },
       );
+      await ML.record(req, {
+        kind: "contract", refId: contractGroupId, refLabel: ML.jobRefLabel({ contractNo: update.contractNo ?? events[0].contractNo, title: events[0].title, site: events[0].site, company: events[0].company }),
+        url: `/operation/${events[0]._id}`,
+        changes: changes.filter((c) => ["jobValue", "commission", "jobValueVatIncluded"].includes(c.field)).map(({ label, from, to }) => ({ label, from, to })),
+      });
       const updatedEvents = await CalendarEvent.find({ contractGroupId }).lean();
       res.json({ events: updatedEvents });
     } catch (error) {
@@ -715,7 +727,7 @@ module.exports = (router) => {
         return res.status(403).json({ message: "เฉพาะแอดมิน/manager เท่านั้นที่ลบสัญญาได้" });
       }
       const { contractGroupId } = req.params;
-      const events = await CalendarEvent.find({ contractGroupId }).select("_id time start end date status unscheduled").lean();
+      const events = await CalendarEvent.find({ contractGroupId }).select("_id time start end date status unscheduled jobValue commission contractNo title site company").lean();
       if (events.length === 0) {
         return res.status(404).json({ message: "ไม่พบสัญญานี้" });
       }
@@ -736,6 +748,7 @@ module.exports = (router) => {
       if (result.deletedCount === 0) {
         return res.status(404).json({ message: "ไม่พบสัญญานี้" });
       }
+      await ML.record(req, { kind: "contract", action: "deleted", refId: contractGroupId, refLabel: ML.jobRefLabel(events[0]), changes: ML.lostValues(events[0]) });
       res.json({ deletedCount: result.deletedCount });
     } catch (error) {
       console.error("❌ Error deleting contract:", error);

@@ -20,6 +20,7 @@ const { fileFilter, limits } = require("../config/upload");
 
 const OtRequest = require("../models/OtRequest");
 const OtWage = require("../models/OtWage");
+const ML = require("../services/moneyLog");
 const User = require("../models/User");
 const OrgSetting = require("../models/OrgSetting");
 const CalendarEvent = require("../models/Events");
@@ -403,7 +404,9 @@ router.put("/wages/:userId", verifyToken, async (req, res) => {
   try {
     if (!can(req.user, "viewAllExpenses")) return res.status(403).json({ message: "เฉพาะผู้มีสิทธิ์ดูข้อมูลค่าจ้างเท่านั้น" });
     const userId = String(req.params.userId || "");
-    if (!isId(userId) || !(await User.exists({ _id: userId }))) return res.status(404).json({ message: "ไม่พบพนักงาน" });
+    const person = isId(userId) ? await User.findById(userId).select("fname lname username").lean() : null;
+    if (!person) return res.status(404).json({ message: "ไม่พบพนักงาน" });
+    const before = await OtWage.findOne({ userId }).lean();
     const basis = ["monthly", "daily", "hourly"].includes(req.body.basis) ? req.body.basis : "monthly";
     const baseAmount = money(req.body.baseAmount);
     if (baseAmount < 0 || baseAmount > 10_000_000) return res.status(400).json({ message: "จำนวนเงินไม่ถูกต้อง" });
@@ -415,6 +418,8 @@ router.put("/wages/:userId", verifyToken, async (req, res) => {
       { $set: { basis, baseAmount, hourlyRate, updatedBy: me } },
       { new: true, upsert: true, setDefaultsOnInsert: true },
     ).lean();
+    // 💰 (20 ธ.ค. 2569 ERP เฟส 7) เดิมเหลือแค่ "แก้ล่าสุดโดย" — ค่าเดิมหายไปทันทีที่บันทึกทับ
+    await ML.record(req, { kind: "wage", action: before ? "edited" : "created", refId: userId, refLabel: fullNameOf(person), changes: ML.diff(before || {}, w, ML.SPECS.wage) });
     res.json({ wage: { userId, basis: w.basis, baseAmount: w.baseAmount, hourlyRate: w.hourlyRate, updatedAt: w.updatedAt, updatedBy: me.name } });
   } catch (err) {
     console.error("❌ บันทึกค่าจ้าง OT ไม่สำเร็จ:", err);

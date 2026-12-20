@@ -299,14 +299,22 @@ module.exports = (router) => {
           $push: { workerValues: { name, userId: workers.get(name) || (isSelf ? uid : ""), amount, vatIncluded, at: now, by: actorName } },
         });
       }
-      const detail = amount === null
-        ? `ล้างมูลค่างานของ ${name}`
-        : `มูลค่างานของ ${name} ${amount.toLocaleString("th-TH")} บาท (${vatIncluded ? "รวม VAT" : "ก่อน VAT"})${isSelf ? "" : ` · ลงโดย ${actorName}`}`;
+      // 💰 (20 ธ.ค. 2569 ERP เฟส 7) บอกค่าเดิมด้วย — เดิมบันทึกเฉพาะค่าใหม่ แก้ทับแล้วไม่รู้ว่าเคยเป็นเท่าไร
+      const ML = require("../../services/moneyLog");
+      const prevEntry = sessions.flatMap((x) => x.workerValues || []).find((v) => v.name === name);
+      const valueText = (v) => (v ? `${ML.FORMAT.money(v.amount)} (${ML.FORMAT.vat(v.vatIncluded)})` : ML.FORMAT.money(null));
+      const from = valueText(prevEntry);
+      const to = valueText(amount === null ? null : { amount, vatIncluded });
+      const detail = `${amount === null ? `ล้างมูลค่างานของ ${name}` : `มูลค่างานของ ${name} ${to}`}${prevEntry && from !== to ? ` · เดิม ${from}` : ""}${isSelf ? "" : ` · ลงโดย ${actorName}`}`;
       const updated = await CalendarEvent.findByIdAndUpdate(ev._id, {
         $push: { activityLog: { action: "worker_value_saved", detail, userId: uid, userName: actorName, timestamp: now } },
       }, { new: true }).select("workerValues").lean();
       // 🔁 (17 พ.ย. 2569 ผู้ใช้: "ยอดมูลค่าที่ลงจะไม่นำมารวมยอดกัน ให้แยกเป็นผลงานของแต่ละคนที่ลง")
       //    ไม่รวมเป็นยอดของงาน — workValue ของงานไม่ถูกแตะ (ค่าเดิมคงไว้เป็นข้อมูลเก่า) · ยอดของงาน = มูลค่างานรวม (jobValue)
+      if (prevEntry && from !== to) {
+        const head = await CalendarEvent.findById(ev._id).select("jobNo title site company").lean();
+        await ML.record(req, { kind: "job", refId: ev._id, refLabel: ML.jobRefLabel(head), url: `/operation/${ev._id}`, changes: [{ label: `มูลค่างานของ ${name}`, from, to }] });
+      }
       res.json({ workerValues: updated?.workerValues || [], eventIds: ids.map(String) });
     } catch (err) {
       console.error("❌ บันทึกมูลค่างานรายคนไม่สำเร็จ:", err?.message);

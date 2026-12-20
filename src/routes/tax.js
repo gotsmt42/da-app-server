@@ -25,6 +25,7 @@ const { cloudinary } = require("../config/cloudinary");
 const { fileFilter, limits } = require("../config/upload");
 const WhtCertificate = require("../models/WhtCertificate");
 const PurchaseVat = require("../models/PurchaseVat");
+const ML = require("../services/moneyLog");
 const Expense = require("../models/Expense");
 const PurchaseRequest = require("../models/PurchaseRequest");
 const DocCounter = require("../models/DocCounter");
@@ -40,6 +41,13 @@ const clean = (v, max = 300) => String(v ?? "").trim().slice(0, max);
 const digits = (v) => String(v ?? "").replace(/\D/g, "").slice(0, 13);
 const pushLog = (doc, req, action, detail = "") => { doc.log = [...(doc.log || []), { at: new Date(), by: actorName(req.user), action, detail }].slice(-60); };
 const fail = (res, status, message) => res.status(status).json({ message });
+// 💰 (20 ธ.ค. 2569 ERP เฟส 7) อ้างอิงในประวัติแก้ไขรายการเงิน
+const whtRef = (c) => ({ kind: "wht", refId: c._id, refLabel: [c.docNumber, c.payee?.name].filter(Boolean).join(" · "), url: `/tax/wht?id=${c._id}` });
+const pvRef = (d) => ({ kind: "purchaseVat", refId: d._id, refLabel: [d.invoiceNo, d.supplier?.name].filter(Boolean).join(" · "), url: `/tax/purchase-vat?month=${d.taxMonth || ""}&id=${d._id}` });
+const whtChanges = (before, after) => {
+  const lines = (c) => (c.lines || []).map((l) => `${l.label || l.type} ${ML.FORMAT.money0(l.amount)} × ${ML.FORMAT.percent(l.rate)} = ${ML.FORMAT.money0(l.tax)}`).join(" | ");
+  return [...ML.diff(before, after, ML.SPECS.wht), ...ML.diff({ v: lines(before) }, { v: lines(after) }, [["v", "รายการเงินได้"]])];
+};
 const errOut = (res, err, label) => {
   if (err?.status) return fail(res, err.status, err.message);
   console.error(`❌ ${label}:`, err);
@@ -316,14 +324,17 @@ router.put("/wht/:id", verifyToken, async (req, res) => {
     if (!cert) return fail(res, 404, "ไม่พบหนังสือ");
     if (cert.status === "cancelled") return fail(res, 409, "หนังสือที่ยกเลิกแล้วแก้ไม่ได้");
     const b = req.body || {};
+    const before = ML.snap(cert);
     // เปลี่ยนบริษัทผู้จ่ายได้ (ข้อมูลแช่แข็งใหม่) — เลขที่เดิมคงไว้
     if (b.companyId !== undefined && String(b.companyId || "") !== String(cert.payer?.companyId || "")) cert.payer = await companySnapshot(b.companyId);
     applyWht(cert, b);
     const msg = validateWht(cert);
     if (msg) return fail(res, 400, msg);
     if (cert.source?.kind === "external" && cert.externalNo) cert.docNumber = cert.externalNo;
-    pushLog(cert, req, "edited", "แก้ไขหนังสือ");
+    const changes = whtChanges(before, cert);
+    pushLog(cert, req, "edited", changes.length ? ML.changesText(changes) : "แก้ไขข้อมูลทั่วไป");
     await cert.save();
+    await ML.record(req, { ...whtRef(cert), changes });
     res.json({ cert: await certOut(cert) });
   } catch (err) { errOut(res, err, "แก้ไขหนังสือหัก ณ ที่จ่าย"); }
 });
@@ -339,6 +350,7 @@ router.post("/wht/:id/cancel", verifyToken, async (req, res) => {
     cert.cancelReason = clean(req.body?.reason, 300);
     pushLog(cert, req, "cancelled", cert.cancelReason);
     await cert.save();
+    await ML.record(req, { ...whtRef(cert), action: "cancelled", reason: cert.cancelReason, changes: [{ label: "ภาษีที่หัก", from: ML.FORMAT.money0(cert.totals?.tax), to: "(ยกเลิก)" }] });
     if (cert.source?.expenseId) await Expense.updateOne({ _id: cert.source.expenseId, "whtCert.id": String(cert._id) }, { $unset: { whtCert: 1 } });
     res.json({ cert: await certOut(cert) });
   } catch (err) { errOut(res, err, "ยกเลิกหนังสือหัก ณ ที่จ่าย"); }
@@ -512,6 +524,7 @@ router.put("/purchase-vat/:id", verifyToken, async (req, res) => {
     if (!doc) return fail(res, 404, "ไม่พบรายการ");
     if (doc.status === "cancelled") return fail(res, 409, "รายการที่ยกเลิกแล้วแก้ไม่ได้");
     const b = req.body || {};
+    const before = ML.snap(doc);
     if (b.companyId !== undefined && String(b.companyId || "") !== String(doc.buyer?.companyId || "")) {
       const c = await companySnapshot(b.companyId);
       doc.buyer = { companyId: c.companyId, nameTh: c.nameTh, taxId: c.taxId, branch: c.branch };
@@ -523,8 +536,10 @@ router.put("/purchase-vat/:id", verifyToken, async (req, res) => {
     if (regErr) return fail(res, 409, regErr);
     const dup = await dupPv(doc);
     if (dup) return fail(res, 409, `ใบกำกับเลขที่นี้ของผู้ขายรายนี้บันทึกไว้แล้ว (เดือนภาษี ${dup.taxMonth})`);
-    pushLog(doc, req, "edited", "");
+    const changes = ML.diff(before, doc, ML.SPECS.purchaseVat);
+    pushLog(doc, req, "edited", changes.length ? ML.changesText(changes) : "แก้ไขข้อมูลทั่วไป");
     await doc.save();
+    await ML.record(req, { ...pvRef(doc), changes });
     res.json({ item: doc.toObject() });
   } catch (err) { errOut(res, err, "แก้ไขภาษีซื้อ"); }
 });
@@ -540,6 +555,7 @@ router.post("/purchase-vat/:id/cancel", verifyToken, async (req, res) => {
     doc.cancelReason = clean(req.body?.reason, 300);
     pushLog(doc, req, "cancelled", doc.cancelReason);
     await doc.save();
+    await ML.record(req, { ...pvRef(doc), action: "cancelled", reason: doc.cancelReason, changes: [{ label: "ภาษีซื้อ", from: ML.FORMAT.money0(doc.vat), to: "(ยกเลิก)" }] });
     res.json({ item: doc.toObject() });
   } catch (err) { errOut(res, err, "ยกเลิกรายการภาษีซื้อ"); }
 });

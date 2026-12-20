@@ -155,7 +155,8 @@ const NOT_A_CHANGE = [
 ];
 
 /** path ที่กระทบหมวดอื่นเพิ่ม — บิลของงานออกใบแจ้งหนี้/ใบกำกับ/ใบเสร็จในเมนูเอกสารขายด้วย */
-const EXTRA_TOPICS = [[/^\/events\/[^/]+\/billing(\/|$)/, "sales-docs"], [/^\/tax\/wht(\/|$)/, "expenses"]];
+// 👥 (20 ธ.ค. 2569) รวม/ผูก/เปลี่ยนชื่อลูกค้า = ชื่อในงานเปลี่ยนด้วย → ปลุกหน้างานให้ดึงใหม่ (เดิมจำนวนงานค้างค่าเก่า)
+const EXTRA_TOPICS = [[/^\/customer(?!\/(map|not-duplicate))/, "events"], [/^\/events\/[^/]+\/billing(\/|$)/, "sales-docs"], [/^\/tax\/wht(\/|$)/, "expenses"]];
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 

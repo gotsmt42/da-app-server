@@ -14,11 +14,14 @@ const verifyToken = require("../middleware/auth");
 const { can } = require("../config/roles");
 const SalesItem = require("../models/SalesItem");
 const StockItem = require("../models/StockItem");
+const ML = require("../services/moneyLog");
 const { STOCK_DEPT_LABEL } = require("../services/stockPost");
 
 const router = express.Router();
 const clean = (v, max = 500) => String(v ?? "").trim().slice(0, max);
 const allowed = (req) => can(req.user, "editFinance") || can(req.user, "createSalesPlan");
+// 💰 (20 ธ.ค. 2569 ERP เฟส 7) อ้างอิงในประวัติแก้ไขรายการเงิน
+const itemRef = (it) => ({ kind: "salesItem", refId: it._id, refLabel: [it.code, it.name].filter(Boolean).join(" · "), url: `/sales-docs/items?q=${encodeURIComponent(it.code || it.name || "")}` });
 const actorName = (u) => [u?.fname, u?.lname].filter(Boolean).join(" ") || u?.username || "";
 const fieldsOf = (b) => ({
   kind: ["product", "nonstock"].includes(b.kind) ? b.kind : "service",
@@ -113,8 +116,10 @@ router.put("/:id", verifyToken, async (req, res) => {
     const f = fieldsOf(req.body || {});
     if (!f.name) return res.status(400).json({ message: "กรอกชื่อสินค้า / บริการ" });
     if (f.code && await SalesItem.exists({ _id: { $ne: req.params.id }, active: true, code: f.code })) return res.status(409).json({ message: `รหัส ${f.code} ซ้ำกับรายการอื่น` });
+    const before = await SalesItem.findById(req.params.id).lean();
     const item = await SalesItem.findByIdAndUpdate(req.params.id, { $set: { ...f, ...(req.body.active !== undefined ? { active: Boolean(req.body.active) } : {}) } }, { new: true }).lean();
     if (!item) return res.status(404).json({ message: "ไม่พบรายการ" });
+    await ML.record(req, { ...itemRef(item), changes: ML.diff(before, item, ML.SPECS.salesItem) });
     res.json({ item: (await withStock([item]))[0] });
   } catch (err) {
     console.error("❌ แก้สินค้า/บริการไม่สำเร็จ:", err);
@@ -126,7 +131,8 @@ router.delete("/:id", verifyToken, async (req, res) => {
   try {
     if (!can(req.user, "editFinance")) return res.status(403).json({ message: "ปิดใช้งานได้เฉพาะผู้ดูแลข้อมูลการเงิน" });
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "ไม่พบรายการ" });
-    await SalesItem.updateOne({ _id: req.params.id }, { $set: { active: false } });
+    const before = await SalesItem.findByIdAndUpdate(req.params.id, { $set: { active: false } }).lean();
+    if (before) await ML.record(req, { ...itemRef(before), changes: ML.diff(before, { ...before, active: false }, ML.SPECS.salesItem) });
     res.json({ ok: true });
   } catch (err) {
     console.error("❌ ปิดใช้งานสินค้า/บริการไม่สำเร็จ:", err);

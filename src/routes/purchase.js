@@ -28,6 +28,7 @@ const { sendPushToUsers } = require("../services/PushNotify");
 const { sealFor, imagesFor } = require("../services/signatureSeal");
 const { receiveIntoStock, STOCK_DEPTS, STOCK_DEPT_LABEL } = require("../services/stockPost");
 const StockItem = require("../models/StockItem");
+const ML = require("../services/moneyLog");
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), fileFilter, limits });
@@ -37,6 +38,10 @@ const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const fullBaht = (n) => `${money(n).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} บาท`;
 const personName = (u) => String(u?.fname || "").trim() || u?.username || "ไม่ทราบชื่อ";
 const fullNameOf = (u) => [u?.fname, u?.lname].map((x) => String(x || "").trim()).filter(Boolean).join(" ") || personName(u);
+// 💰 (20 ธ.ค. 2569 ERP เฟส 7) อ้างอิงในประวัติแก้ไขรายการเงิน
+const moneyRef = (d) => ({ kind: "purchase", refId: d._id, refLabel: [d.docNo, d.subject].filter(Boolean).join(" · "), url: `/purchase/${d._id}` });
+const EST_ITEM = { name: "description", qty: "qty", unit: "unit", price: "estUnitPrice", amount: "estAmount" };
+const ACTUAL_ITEM = { name: "description", qty: "qty", unit: "unit", price: "actualUnitPrice", amount: "actualAmount" };
 const actor = (req) => ({ userId: String(req.user?._id || req.userId || ""), name: personName(req.user) });
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ""));
 const parseDay = (raw) => {
@@ -371,6 +376,7 @@ router.put("/:id", verifyToken, upload.array("files", 15), async (req, res) => {
       return res.status(409).json({ message: "แก้ไขได้เฉพาะใบที่รอตรวจสอบหรือถูกตีกลับ" });
     }
     const me = actor(req);
+    const before = ML.snap(doc);
     const wasRejected = doc.status === "rejected";
     if (req.body.subject !== undefined) {
       const s = str(req.body.subject, 300);
@@ -403,13 +409,16 @@ router.put("/:id", verifyToken, upload.array("files", 15), async (req, res) => {
       if (!wantsSignature(req)) doc.set("signatures.requester", EMPTY_SEAL);
       else if (wasRejected || !doc.signatures?.requester?.hash) await sealSlot(req, doc, "requester");
     }
+    const changes = [...ML.diff(before, doc, ML.SPECS.purchase), ...ML.diffItems(before.items, doc.items, EST_ITEM)];
+    const changed = changes.length ? ` · ${ML.changesText(changes)}` : "";
     if (wasRejected) {
       doc.status = "pending"; doc.submittedAt = new Date(); doc.rejectReason = "";
-      log(doc, "resubmitted", `แก้ไขและส่งใหม่ · ประมาณการ ${fullBaht(doc.estTotal)}`, me);
+      log(doc, "resubmitted", `แก้ไขและส่งใหม่ · ประมาณการ ${fullBaht(doc.estTotal)}${changed}`, me);
     } else {
-      log(doc, "updated", `แก้ไขใบ · ประมาณการ ${fullBaht(doc.estTotal)}`, me);
+      log(doc, "updated", `แก้ไขใบ · ประมาณการ ${fullBaht(doc.estTotal)}${changed}`, me);
     }
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), changes });
     if (wasRejected) notifyCap("reviewExpense", me, { title: "📝 รอตรวจสอบ · ใบขอซื้อ (ส่งใหม่)", body: line1(doc), url: urlOf(doc), tag: `pr-${doc._id}`, renotify: true });
     res.json({ request: doc.toObject() });
   } catch (err) {
@@ -503,6 +512,7 @@ router.post("/:id/order", verifyToken, upload.array("files", 10), async (req, re
     const supplier = str(req.body.supplier, 200);
     if (!supplier) return res.status(400).json({ message: "กรุณาระบุร้านค้า/ผู้ขาย" });
     const me = actor(req);
+    const before = ML.snap(doc);
     const prices = parseJson(req.body.prices) || {};
     doc.items.forEach((it) => {
       const p = prices[String(it._id)];
@@ -524,8 +534,11 @@ router.post("/:id/order", verifyToken, upload.array("files", 10), async (req, re
     }
     applyTotals(doc);
     await attachUploads(req, doc, me, "po");
-    log(doc, first ? "ordered" : "order_updated", `${first ? "สั่งซื้อแล้ว" : "แก้ข้อมูลการสั่งซื้อ"} · ${supplier}${doc.order.poNo ? ` · PO ${doc.order.poNo}` : ""}${doc.actualTotal ? ` · ${fullBaht(doc.actualTotal)}` : ""}`, me);
+    // ครั้งแรก = สั่งซื้อ (ไม่ใช่การแก้) · ครั้งต่อไป = แก้ราคา/ร้าน/เลข PO ที่บันทึกไปแล้ว → บอก เดิม → ใหม่
+    const changes = first ? [] : [...ML.diff(before, doc, ML.SPECS.purchase), ...ML.diffItems(before.items, doc.items, ACTUAL_ITEM)];
+    log(doc, first ? "ordered" : "order_updated", `${first ? "สั่งซื้อแล้ว" : "แก้ข้อมูลการสั่งซื้อ"} · ${supplier}${doc.order.poNo ? ` · PO ${doc.order.poNo}` : ""}${doc.actualTotal ? ` · ${fullBaht(doc.actualTotal)}` : ""}${changes.length ? ` · ${ML.changesText(changes)}` : ""}`, me);
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), changes });
     if (first) {
       notifyUsers([doc.requester.userId, doc.createdBy.userId], me, {
         title: "🛒 สั่งซื้อแล้ว · รอรับของ",
@@ -609,6 +622,7 @@ router.post("/:id/cancel", verifyToken, async (req, res) => {
     doc.status = "cancelled"; doc.cancelledBy = me; doc.cancelledAt = new Date(); doc.cancelReason = reason;
     log(doc, "cancelled", `ยกเลิก${reason ? ` · ${reason}` : ""}`, me);
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), action: "cancelled", reason, changes: [{ label: "ยอดของใบ", from: ML.FORMAT.money0(doc.actualTotal || doc.estTotal), to: "(ยกเลิก)" }] });
     notifyUsers([doc.requester.userId, doc.createdBy.userId], me, { title: "🚫 ใบขอซื้อถูกยกเลิก", body: `${doc.docNo}${reason ? ` · ${reason}` : ""}`, url: urlOf(doc), tag: `pr-${doc._id}` });
     res.json({ request: doc.toObject() });
   } catch (err) {

@@ -48,6 +48,9 @@ const dateOr = (v, d = null) => { if (!v) return d; const x = new Date(v); retur
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + (Number(n) || 0)); return x; };
 // 🔗 (11 ธ.ค. 2569 ผู้ใช้: "ต้องบอกว่าใบไหน และให้ลิงก์กดไปได้เลย") ข้อความกันซ้ำ/ล็อก แนบใบที่เป็นต้นเหตุ → หน้าเว็บมีปุ่มเปิดใบนั้น
 const docRef = (k) => (k ? { docId: k._id, docType: k.docType, docNumber: k.docNumber || "", status: k.status || "" } : undefined);
+const ML = require("../services/moneyLog");
+// 💰 (20 ธ.ค. 2569 ERP เฟส 7) อ้างอิงในประวัติแก้ไขรายการเงิน
+const moneyRef = (d) => ({ kind: "salesDoc", refId: d._id, refLabel: [TYPES[d.docType]?.label, d.docNumber, d.customer?.name].filter(Boolean).join(" · "), url: `/sales-docs/${String(d.docType).replace(/_/g, "-")}/${d._id}` });
 const pushLog = (doc, req, action, detail = "") => { doc.log = [...(doc.log || []), { at: new Date(), by: actorName(req.user), action, detail }].slice(-60); };
 
 /** ข้อมูลที่แก้ได้จากหน้าเว็บ → ฟิลด์ของเอกสาร (ยอดคำนวณใหม่ทุกครั้ง) */
@@ -927,6 +930,8 @@ router.put("/:id", verifyToken, async (req, res) => {
       const inSum = await SalesDoc.findOne({ "billOf.docId": doc._id, status: { $nin: ["draft", "cancelled"] } }).select("docType docNumber status").lean();
       if (inSum) return res.status(409).json({ message: `ใบนี้อยู่ใน${inSum.docType === "receipt" ? "ใบเสร็จรวม" : "ใบวางบิลรวม"} ${inSum.docNumber} — แก้ยอดไม่ได้ (ต้องแก้ ให้ยกเลิกใบรวมก่อน)`, doc: docRef(inSum) });
     }
+    const before = ML.snap(doc);
+    const wasDraft = doc.status === "draft";
     applyBody(doc, req.body);
     // 💳 ใบงวด (แบ่งจ่ายจากใบเสนอราคา) แก้ยอดได้ แต่รวมทุกงวดต้องไม่เกินยอดใบเสนอราคา · % ของงวดตามยอดใหม่
     if (doc.installment?.no > 0 && doc.refDoc?.docType === "quotation" && doc.refDoc.docId) {
@@ -943,13 +948,19 @@ router.put("/:id", verifyToken, async (req, res) => {
     await applySeller(doc, req.body.sellerCompanyId);
     const depErr = await checkDeposit(doc);
     if (depErr) return res.status(409).json({ message: depErr });
-    pushLog(doc, req, "edited", doc.status === "draft" ? "" : "แก้ไขหลังออกเอกสาร (เลขที่เดิม)");
+    // ร่างแก้ได้ตลอด (ยังไม่ใช่ยอดที่ออกไปจริง) — ลงรายละเอียดเฉพาะใบที่ออกแล้ว
+    const moneyChanges = wasDraft ? [] : [
+      ...ML.diff(before, doc, ML.SPECS.salesDoc),
+      ...ML.diffItems(before.items, doc.items, { name: "description", qty: "qty", unit: "unit", price: "unitPrice", amount: "amount" }),
+    ];
+    pushLog(doc, req, "edited", wasDraft ? "" : ["แก้ไขหลังออกเอกสาร (เลขที่เดิม)", ML.changesText(moneyChanges)].filter(Boolean).join(" · "));
     if (req.body.issue && doc.status === "draft") {
       const err = validateForIssue(doc);
       if (err) return res.status(400).json({ message: err });
       await issueDoc(doc, req);
     }
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), changes: moneyChanges });
     if (doc.status !== "draft") await svc.refreshLinks(doc);
     const pair = req.body.issue ? await issuePairTax(doc, req) : null;
     res.json({ doc: await out(pair ? await SalesDoc.findById(doc._id).lean() : doc), pair });
@@ -1258,6 +1269,7 @@ router.post("/:id/cancel", verifyToken, async (req, res) => {
     await stock.returnSaleStock(doc, actor(req));
     pushLog(doc, req, "cancelled", doc.cancelReason);
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), action: "cancelled", reason: doc.cancelReason, changes: [{ label: "รวมทั้งสิ้น", from: ML.FORMAT.money0(doc.amounts?.total), to: "(ยกเลิก)" }] });
     await svc.refreshLinks(doc);
     res.json({ doc: await out(doc) });
   } catch (err) {

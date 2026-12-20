@@ -11,6 +11,7 @@
  */
 const Customer = require("../models/Customer");
 const { exactKey, normKey } = require("../utils/customerNames");
+const { JOB_KEY_FIELDS, jobKeyOf, isCountedJob, latestRow } = require("../utils/jobCount");
 
 const TTL_MS = 60_000;
 let cache = null; // { at, exact: Map, alias: Map, norm: Map<key, row|null> }
@@ -58,17 +59,24 @@ async function resolve(company, site) {
   return hit ? { customer: hit, how: "normalized" } : null;
 }
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** ชื่อตรงกันโดยไม่สนวรรคหัวท้าย — 🐛 (20 ธ.ค. 2569) เดิมเทียบตรงตัวหลังตัดวรรค งานที่เก็บชื่อมีวรรคท้ายจึงไม่ถูกเปลี่ยนตาม */
+const nameIs = (v) => new RegExp(`^\\s*${escapeRe(String(v).trim())}\\s*$`);
 /** ตัวกรองชื่อบริษัท — ว่าง = ไม่มีฟิลด์ / null / "" (งานเก่าบางใบไม่มี company เลย) */
-const companyMatch = (field, company) => (company ? { [field]: company } : { $or: [{ [field]: "" }, { [field]: null }] });
+const companyMatch = (field, company) => (String(company || "").trim()
+  ? { [field]: nameIs(company) }
+  : { $or: [{ [field]: /^\s*$/ }, { [field]: null }] });
 
 /**
  * เปลี่ยนชื่อบริษัท+โครงการในทุกเอกสารที่ยังใช้ชื่อเดิม (และผูก customerId ให้งาน)
  * @param {{company:string, site:string}} from
  * @param {{company:string, site:string}} to
  * @param {string} [customerId]
- * @returns {Promise<{events:number, dispatch:number, expenses:number, purchase:number}>}
+ * @param {string} [fromId]  รวมงานที่ผูก id นี้อยู่ด้วย (แถวทะเบียนที่กำลังถูกรวม) ไม่ว่าชื่อในงานจะเป็นอะไร
+ * @returns {Promise<{events:number, jobs:Array<{id:string,key:string}>, dispatch:number, expenses:number, purchase:number}>}
+ *   events = จำนวนแถวที่เปลี่ยน · jobs = แถวที่นับเป็นงาน + คีย์ของงาน (หลายวัน = คีย์เดียว) — รวมยอดด้วย movedTotal
  */
-async function renameEverywhere(from, to, customerId) {
+async function renameEverywhere(from, to, customerId, fromId) {
   const Events = require("../models/Events");
   const Dispatch = require("../models/Dispatch");
   const Expense = require("../models/Expense");
@@ -77,32 +85,59 @@ async function renameEverywhere(from, to, customerId) {
   const fs = String(from.site || "").trim();
   const tc = String(to.company || "").trim();
   const ts = String(to.site || "").trim();
-  const out = { events: 0, dispatch: 0, expenses: 0, purchase: 0 };
+  const out = { events: 0, jobs: [], dispatch: 0, expenses: 0, purchase: 0 };
   if (!fs) return out;
   const same = fc === tc && fs === ts;
 
+  const byName = { site: nameIs(fs), ...companyMatch("company", fc) };
+  const filter = fromId ? { $or: [byName, { customerId: fromId }] } : byName;
+  out.jobs = (await Events.find(filter).select(JOB_KEY_FIELDS).lean()).filter(isCountedJob).map((e) => ({ id: String(e._id), key: jobKeyOf(e) }));
   const ev = await Events.updateMany(
-    { site: fs, ...companyMatch("company", fc) },
+    filter,
     { $set: { company: tc, site: ts, ...(customerId ? { customerId } : {}) } },
     { skipCustomerResolve: true },
   );
   out.events = ev.modifiedCount || 0;
   if (same) return out;
+  // 🐛 (20 ธ.ค. 2569) ชื่อเดิมไม่มีบริษัท → แตะเฉพาะแถวที่ไม่มีบริษัทจริงๆ (เดิมเหมารวมทุกบริษัทที่โครงการชื่อเดียวกัน)
+  const blank = { $in: [/^\s*$/, null] };
+  const jobRow = (p) => ({ [`${p}site`]: nameIs(fs), [`${p}company`]: fc ? nameIs(fc) : blank });
   const [d, e1, e2, p] = await Promise.all([
-    Dispatch.updateMany({ "customer.site": fs, ...companyMatch("customer.company", fc) }, { $set: { "customer.company": tc, "customer.site": ts } }),
-    Expense.updateMany({ "job.site": fs, ...companyMatch("job.company", fc) }, { $set: { "job.company": tc, "job.site": ts } }),
+    Dispatch.updateMany({ "customer.site": nameIs(fs), ...companyMatch("customer.company", fc) }, { $set: { "customer.company": tc, "customer.site": ts } }),
+    Expense.updateMany({ "job.site": nameIs(fs), ...companyMatch("job.company", fc) }, { $set: { "job.company": tc, "job.site": ts } }),
     // ใบเบิกที่ผูกหลายงาน — แก้เฉพาะแถวงานที่ตรง (arrayFilters)
     Expense.updateMany(
-      { jobs: { $elemMatch: { site: fs, ...(fc ? { company: fc } : {}) } } },
+      { jobs: { $elemMatch: jobRow("") } },
       { $set: { "jobs.$[j].company": tc, "jobs.$[j].site": ts } },
-      { arrayFilters: [{ "j.site": fs, ...(fc ? { "j.company": fc } : {}) }] },
+      { arrayFilters: [jobRow("j.")] },
     ),
-    PurchaseRequest.updateMany({ "job.site": fs, ...companyMatch("job.company", fc) }, { $set: { "job.company": tc, "job.site": ts } }),
+    PurchaseRequest.updateMany({ "job.site": nameIs(fs), ...companyMatch("job.company", fc) }, { $set: { "job.company": tc, "job.site": ts } }),
   ]);
   out.dispatch = d.modifiedCount || 0;
-  out.expenses = (e1.modifiedCount || 0) + (e2.modifiedCount || 0);
+  out.expenses = Math.max(e1.modifiedCount || 0, e2.modifiedCount || 0); // ใบเดียวกันมีทั้งสองช่อง — ไม่นับซ้ำ
   out.purchase = p.modifiedCount || 0;
   return out;
+}
+
+/** รวมผล renameEverywhere หลายรอบ — งานเดียวกันนับครั้งเดียว */
+function movedTotal() {
+  const t = { dispatch: 0, expenses: 0, purchase: 0 };
+  const seen = new Set(); // แถวที่นับแล้ว — งานเก่าที่ไม่มีเลขที่งาน คีย์เปลี่ยนตามชื่อ จึงต้องจำรายแถว
+  const keys = new Set();
+  return {
+    add(r) { r.jobs.forEach(({ id, key }) => { if (!seen.has(id)) { seen.add(id); keys.add(key); } }); Object.keys(t).forEach((k) => { t[k] += r[k]; }); },
+    result: () => ({ events: keys.size, ...t }),
+  };
+}
+
+/** ย้ายของที่ผูกด้วย id ลูกค้า (เอกสารขาย · ความคิดเห็น) ไปแถวหลัก — ชื่อบนเอกสารที่ออกแล้วไม่แตะ */
+async function moveReferences(fromId, toId) {
+  const SalesDoc = require("../models/SalesDoc");
+  const Comment = require("../models/Comment");
+  await Promise.all([
+    SalesDoc.updateMany({ "customer.customerId": fromId }, { $set: { "customer.customerId": toId } }),
+    Comment.updateMany({ refType: "customer", refId: String(fromId) }, { $set: { refId: String(toId), refUrl: `/customers?tab=registry&id=${toId}` } }),
+  ]);
 }
 
 /** เติมชื่อเดิมเข้า aliases ของแถว (ไม่ซ้ำ · ไม่ใส่ชื่อที่เป็นชื่อหลักอยู่แล้ว) */
@@ -116,17 +151,45 @@ function addAlias(doc, company, site) {
   doc.aliases.push({ company: c, site: s });
 }
 
+/** ชื่อหลักเปลี่ยนไปเป็นชื่อที่เคยเป็น "ชื่อเดิม" → เอาออกจากรายการชื่อเดิม */
+function dropSelfAlias(doc) {
+  const c = String(doc.cCompany || "").trim();
+  const s = String(doc.cSite || "").trim();
+  doc.aliases = (doc.aliases || []).filter((a) => !(String(a.company || "").trim() === c && String(a.site || "").trim() === s));
+}
+
 /**
- * คู่ บริษัท+โครงการ ทั้งหมดที่ใช้อยู่ในงาน พร้อมจำนวนงาน/วันล่าสุด/customerId ที่ผูกอยู่
- * @returns {Promise<Array<{company, site, count, last, linkedIds: string[]}>>}
+ * คู่ บริษัท+โครงการ ทั้งหมดที่ใช้อยู่ในงาน
+ *   count = จำนวน "งาน" (กติกาเดียวกับหน้าจอ ดู utils/jobCount) · sales = นัดฝ่ายขาย · unscheduled = งานที่ยังไม่ลงวัน
+ *   rows = จำนวนแถว · unlinkedRows = แถวที่ยังไม่ผูก customerId
+ * @returns {Promise<Array<{company, site, count, sales, unscheduled, rows, unlinkedRows, last, linkedIds: string[]}>>}
  */
 async function eventPairs() {
   const Events = require("../models/Events");
-  const rows = await Events.aggregate([
-    { $match: { site: { $nin: ["", "-", null] } } },
-    { $group: { _id: { company: { $ifNull: ["$company", ""] }, site: "$site" }, count: { $sum: 1 }, last: { $max: "$start" }, linkedIds: { $addToSet: "$customerId" } } },
-  ]);
-  return rows.map((r) => ({ company: r._id.company, site: r._id.site, count: r.count, last: r.last, linkedIds: (r.linkedIds || []).filter(Boolean).map(String) }));
+  const list = await Events.find({ site: { $nin: ["", "-", null] } }).select(`${JOB_KEY_FIELDS} customerId`).lean();
+  const pairs = new Map();
+  const pairOf = (e) => {
+    const company = e.company || "";
+    const k = `${company}\u0001${e.site}`;
+    if (!pairs.has(k)) pairs.set(k, { company, site: e.site, count: 0, sales: 0, unscheduled: 0, rows: 0, unlinkedRows: 0, last: null, linkedIds: new Set() });
+    return pairs.get(k);
+  };
+  const jobs = new Map();
+  list.forEach((e) => {
+    const p = pairOf(e);
+    p.rows += 1;
+    if (e.customerId) p.linkedIds.add(String(e.customerId)); else p.unlinkedRows += 1;
+    if (isCountedJob(e)) {
+      const k = jobKeyOf(e);
+      if (!jobs.has(k)) jobs.set(k, []);
+      jobs.get(k).push(e);
+      const at = e.start || e.date;
+      if (!p.last || at > p.last) p.last = at;
+    } else if (e.department === "sales") p.sales += 1;
+    else p.unscheduled += 1;
+  });
+  jobs.forEach((rows) => { pairOf(latestRow(rows)).count += 1; });
+  return [...pairs.values()].map((p) => ({ ...p, linkedIds: [...p.linkedIds] }));
 }
 
 /**
@@ -144,11 +207,12 @@ async function syncAllEvents() {
     if (hit) {
       const id = String(hit.customer._id);
       const sameName = p.company === (hit.customer.cCompany || "") && p.site === hit.customer.cSite;
-      if (sameName && p.linkedIds.length === 1 && p.linkedIds[0] === id) continue; // ผูกครบแล้ว
+      // 🐛 (20 ธ.ค. 2569) ต้องผูกครบ "ทุกแถว" — เดิมมีแถวเดียวที่ผูกแล้วก็ข้าม แถวที่เหลือของชื่อเดียวกันไม่ถูกผูกเลย
+      if (sameName && !p.unlinkedRows && p.linkedIds.length === 1 && p.linkedIds[0] === id) continue;
       const r = await renameEverywhere(p, { company: hit.customer.cCompany || "", site: hit.customer.cSite }, hit.customer._id);
       if (sameName) out.linked += r.events; else out.renamed += r.events;
     } else if (p.linkedIds.length) {
-      const r = await Events.updateMany({ site: p.site, ...companyMatch("company", p.company), customerId: { $ne: null } }, { $set: { customerId: null } }, { skipCustomerResolve: true });
+      const r = await Events.updateMany({ site: nameIs(p.site), ...companyMatch("company", p.company), customerId: { $ne: null } }, { $set: { customerId: null } }, { skipCustomerResolve: true });
       out.unlinked += r.modifiedCount || 0;
     }
   }
@@ -157,4 +221,4 @@ async function syncAllEvents() {
 
 const syncAllEventsSafe = () => syncAllEvents().catch((err) => { console.error("⚠️ ซิงก์ทะเบียนลูกค้าไม่สำเร็จ:", err.message); return null; });
 
-module.exports = { resolve, renameEverywhere, addAlias, invalidate, load, eventPairs, syncAllEvents, syncAllEventsSafe, companyMatch };
+module.exports = { resolve, renameEverywhere, movedTotal, moveReferences, addAlias, dropSelfAlias, invalidate, load, eventPairs, syncAllEvents, syncAllEventsSafe, companyMatch };

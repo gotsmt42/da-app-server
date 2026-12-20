@@ -19,6 +19,7 @@ const { totalRoundsOf } = require("../../utils/contractVisits");
 const { syncGroupResponsible, groupFilterOf } = require("../../services/groupResponsible");
 
 const { auditEntries, assignmentChanged, applyAudit, notifyAssigned } = require("../../services/jobAudit");
+const ML = require("../../services/moneyLog");
 const { cached, findEvents } = require("../../services/eventOpCache");
 module.exports = (router) => {
   router.get("/event-op", verifyToken, async (req, res) => {
@@ -413,7 +414,25 @@ module.exports = (router) => {
       const beforeDocs = (update.team !== undefined || update.resPerson !== undefined || update.responsiblePerson !== undefined || update.responsiblePersonId !== undefined)
         ? await CalendarEvent.find({ _id: { $in: eventIds } }).select("team resPerson responsiblePerson responsiblePersonId ackDeclined title site company jobNo start unscheduled jobGroupId").lean()
         : [];
+      // 💰 (20 ธ.ค. 2569 ERP เฟส 7) มูลค่างาน/ค่าคอมของงานทั่วไปแก้จากตารางได้ด้วยคลิกเดียว — เดิมไม่มีร่องรอยว่าใครแก้จากเท่าไร (งานสัญญามีแล้ว)
+      const moneyBefore = (update.jobValue !== undefined || update.commission !== undefined)
+        ? await CalendarEvent.find({ _id: { $in: eventIds } }).select("jobValue commission title site company jobNo jobGroupId contractGroupId").sort({ start: 1 }).lean()
+        : [];
       await CalendarEvent.updateMany({ _id: { $in: eventIds } }, { $set: update });
+      if (moneyBefore.length) {
+        const head = moneyBefore[0];
+        const changes = ML.diff(head, { ...head, ...update }, ML.SPECS.job);
+        // ค่าคอมไม่ลงประวัติของงาน (ช่างในงานเปิดดูได้) — อยู่ในประวัติแก้ไขรายการเงินที่เดียว
+        const onJob = changes.filter((c) => c.label !== "ค่าคอมมิชชั่น");
+        if (onJob.length) {
+          const g = groupFilterOf(head);
+          await CalendarEvent.updateMany(g || { _id: { $in: eventIds } }, { $push: { activityLog: {
+            action: "value_saved", detail: ML.changesText(onJob), timestamp: new Date(), userId: String(req.userId || ""),
+            userName: [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ใช้",
+          } } });
+        }
+        await ML.record(req, { kind: head.contractGroupId ? "contract" : "job", refId: head.contractGroupId || head._id, refLabel: ML.jobRefLabel(head), url: `/operation/${head._id}`, changes });
+      }
       if (beforeDocs.length) {
         const actorName = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ใช้";
         const notified = new Set();

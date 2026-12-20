@@ -167,7 +167,12 @@ async function upsertLookups({ title, system, company, site, ownerId, mapUrl }) 
   if (title) jobs.push(JobType.updateOne({ name: title }, { $setOnInsert: { name: title } }, { upsert: true }));
   if (system) jobs.push(SystemType.updateOne({ name: system }, { $setOnInsert: { name: system } }, { upsert: true }));
   // ⚠️ ทะเบียนลูกค้ามี unique index ที่ (cCompany, cSite) — ต้อง match ด้วยคู่นี้เท่านั้น
-  if (company && site) {
+  // 🐛 (20 ธ.ค. 2569) ชื่อที่เป็นลูกค้าเดิม (เคยรวมไว้/พิมพ์ต่างกัน) → ใช้แถวเดิม · เดิมสร้างแถวตามที่พิมพ์ทุกครั้ง รวมรายชื่อแล้วจึงซ้ำกลับมาอีก
+  const registry = require("../services/customerRegistry");
+  const known = company && site ? await registry.resolve(company, site).catch(() => null) : null;
+  if (known) {
+    if (mapUrl) jobs.push(Customer.updateOne({ _id: known.customer._id }, { $set: { mapUrl } }));
+  } else if (company && site) {
     // ⚠️ ต้องใส่ userId ให้แถวใหม่เสมอ — หน้าทะเบียนลูกค้าและ GET /api/customer อ่านฟิลด์นี้
     // แถวไม่มีเจ้าของเคยทำให้ทั้ง endpoint ตอบ 500 มาแล้ว (ดู routes/customer.js)
     // ⚠️ mapUrl ใช้ $set ไม่ใช่ $setOnInsert — โครงการที่มีอยู่แล้วแต่ยังไม่เคยมีพิกัด ต้องได้รับ
@@ -185,6 +190,7 @@ async function upsertLookups({ title, system, company, site, ownerId, mapUrl }) 
   results.forEach((r) => {
     if (r.status === "rejected") console.warn("⚠️ upsert ตารางกลางไม่สำเร็จ:", r.reason?.message);
   });
+  if (company && site && !known) registry.invalidate();
 }
 
 /**

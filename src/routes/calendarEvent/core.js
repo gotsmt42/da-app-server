@@ -73,6 +73,7 @@ const appendOnlyActivityLog = (incoming, existing = []) => {
 };
 
 const { auditEntries, assignmentChanged, freshActions, applyAudit, jobUrlFor } = require("../../services/jobAudit");
+const ML = require("../../services/moneyLog");
 module.exports = (router) => {
   router.post("/", verifyToken, async (req, res) => {
     try {
@@ -955,7 +956,15 @@ module.exports = (router) => {
       try {
         const actorAudit = { userId, name: resubmitterName };
         const afterAudit = { status, team, start, resPerson };
-        const entries = auditEntries(existingEvent, afterAudit, actorAudit, freshActions(activityLog));
+        const fresh = freshActions(activityLog);
+        const entries = auditEntries(existingEvent, afterAudit, actorAudit, fresh);
+        // 💰 (20 ธ.ค. 2569 ERP เฟส 7) มูลค่างานที่แก้จากฟอร์ม — เดิม → ใหม่ (หน้าจอส่งบันทึกมาเองแล้ว = ไม่ซ้ำในประวัติงาน แต่ลงประวัติเงินเสมอ)
+        const moneyChanges = ML.diff(existingEvent, updatedEvent, ML.SPECS.job)
+          .filter((c) => c.label !== "VAT ของมูลค่าครั้งนี้" || updatedEvent.workValue != null);
+        if (moneyChanges.length) {
+          if (!fresh.has("value_saved")) entries.push({ action: "value_saved", detail: ML.changesText(moneyChanges), userId: String(userId || ""), userName: resubmitterName, timestamp: new Date() });
+          await ML.record(req, { kind: "job", refId: updatedEvent._id, refLabel: ML.jobRefLabel(updatedEvent), url: `/operation/${updatedEvent._id}`, changes: moneyChanges });
+        }
         const reassignedAudit = assignmentChanged(existingEvent, afterAudit);
         if (entries.length || (reassignedAudit && existingEvent.ackDeclined)) {
           await applyAudit([updatedEvent._id], entries, { clearDecline: reassignedAudit });
@@ -1153,6 +1162,7 @@ module.exports = (router) => {
 
       // Delete file from database
       await CalendarEvent.findByIdAndDelete(id);
+      await ML.record(req, { kind: "job", action: "deleted", refId: id, refLabel: ML.jobRefLabel(existingEvent), changes: ML.lostValues(existingEvent) });
       // ✅ (21 ต.ค. 2569) ใบแจ้งงานที่ผูกงานนี้ไว้ ต้องไม่ค้างว่า "ลงแผนงานแล้ว" — ย้ายไปช่วงที่เหลือ หรือกลับมารอลงแผนงาน
       await releaseDispatchOfEventSafe(existingEvent, req.user);
 

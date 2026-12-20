@@ -143,6 +143,7 @@ router.patch("/map", verifyToken, async (req, res) => {
         { $set: { mapUrl }, $setOnInsert: { cCompany: company, cSite: site, userId: req.userId } },
         { upsert: true }
       );
+      await registry.syncAllEventsSafe(); // แถวใหม่ในทะเบียน → ผูกงานที่ใช้ชื่อนี้ทันที
     }
     const customer = hit
       ? await Customer.findById(hit.customer._id).lean()
@@ -218,7 +219,7 @@ router.get("/quality", verifyToken, requireMaster, async (req, res) => {
     };
     const unlinkedOut = unlinked
       .sort((a, b) => b.count - a.count)
-      .map((p) => ({ company: p.company, site: p.site, count: p.count, last: p.last, suggestions: suggest(p) }));
+      .map((p) => ({ company: p.company, site: p.site, count: p.count, sales: p.sales, unscheduled: p.unscheduled, last: p.last, suggestions: suggest(p) }));
 
     // รายชื่อซ้ำในทะเบียน
     const groups = [];
@@ -262,6 +263,7 @@ router.get("/quality", verifyToken, requireMaster, async (req, res) => {
     res.json({
       unlinked: unlinkedOut,
       duplicates,
+      jobsByCustomer: Object.fromEntries([...byId].filter(([, c]) => c.jobs).map(([id, c]) => [id, c.jobs])),
       stats: {
         customers: all.length,
         pairs: pairs.length,
@@ -270,7 +272,8 @@ router.get("/quality", verifyToken, requireMaster, async (req, res) => {
         unlinkedPairs: unlinkedOut.length,
         duplicateGroups: duplicates.length,
         noMap: all.filter((c) => !c.mapUrl).length,
-        noContact: all.filter((c) => !c.cName && !c.tel).length,
+        // ⚠️ นิยามเดียวกับแท็บทะเบียนลูกค้า (ไม่มีทั้งเบอร์และอีเมล)
+        noContact: all.filter((c) => !c.tel && !c.cEmail).length,
         unused: all.filter((c) => !c.jobs).length,
       },
     });
@@ -294,35 +297,62 @@ router.post("/merge", verifyToken, requireMaster, async (req, res) => {
     if (!target) return res.status(404).json({ message: "ไม่พบรายชื่อหลัก" });
     const sources = await Customer.find({ _id: { $in: sourceIds } });
     if (!sources.length) return res.status(404).json({ message: "ไม่พบรายชื่อที่จะรวม" });
+    const company = clean(req.body.company);
+    if (await companyTaken(company, target, sourceIds)) return res.status(409).json({ message: COMPANY_TAKEN });
     const to = { company: target.cCompany || "", site: target.cSite };
-    const total = { events: 0, dispatch: 0, expenses: 0, purchase: 0 };
+    const total = registry.movedTotal();
     for (const src of sources) {
       const names = [{ company: src.cCompany || "", site: src.cSite }, ...(src.aliases || []).map((a) => ({ company: a.company || "", site: a.site }))];
-      let jobs = 0;
+      const moved = registry.movedTotal();
       for (const n of names) {
-        const r = await registry.renameEverywhere(n, to, target._id);
-        Object.keys(total).forEach((k) => { total[k] += r[k]; });
-        jobs += r.events;
+        const r = await registry.renameEverywhere(n, to, target._id, src._id);
+        total.add(r);
+        moved.add(r);
         registry.addAlias(target, n.company, n.site);
       }
       FILL_FIELDS.forEach((f) => { if (!clean(target[f]) && clean(src[f])) target[f] = src[f]; });
-      target.mergeLog.push({ company: src.cCompany || "", site: src.cSite, byUserId: String(req.userId || ""), byName: personName(req.user), jobs });
-      await Events_unlinkCustomer(src._id, target._id);
+      target.mergeLog.push({ company: src.cCompany || "", site: src.cSite, byUserId: String(req.userId || ""), byName: personName(req.user), jobs: moved.result().events });
+      // "คนละราย" ที่เคยยืนยันไว้กับแถวที่ถูกรวม → ตามมาอยู่กับแถวหลัก (ไม่ถามซ้ำ)
+      const notSame = (src.notSame || []).filter((id) => id !== String(target._id));
+      target.notSame = [...new Set([...(target.notSame || []), ...notSame])].filter((id) => !sourceIds.includes(id));
+      await Customer.updateMany({ notSame: String(src._id), _id: { $ne: target._id } }, { $addToSet: { notSame: String(target._id) } });
+      await registry.moveReferences(src._id, target._id);
+      await target.save(); // ⚠️ บันทึกแถวหลัก (ชื่อเดิม/ประวัติการรวม) ให้สำเร็จก่อน แล้วค่อยลบแถวที่ถูกรวม
       await Customer.deleteOne({ _id: src._id });
     }
-    await target.save();
-    registry.invalidate();
-    res.json({ customer: target, moved: total, merged: sources.length });
+    await adoptCompany(target, company, total);
+    await registry.syncAllEvents(); // ชื่อที่พิมพ์ต่างกันของรายเดียวกัน → ผูกให้ครบทันที ไม่ต้องรอรอบกลางคืน
+    res.json({ customer: target, moved: total.result(), merged: sources.length });
   } catch (err) {
     console.error("❌ รวมรายชื่อลูกค้าไม่สำเร็จ:", err);
     res.status(500).json({ message: "รวมรายชื่อลูกค้าไม่สำเร็จ" });
   }
 });
 
-/** งานที่ยังผูก id ของแถวที่ถูกลบ/รวม → ย้ายไปแถวใหม่ (หรือปลด) */
-async function Events_unlinkCustomer(fromId, toId = null) {
-  await CalendarEvent.updateMany({ customerId: fromId }, { $set: { customerId: toId } }, { skipCustomerResolve: true });
+/** งานที่ยังผูก id ของแถวที่ถูกลบ → ปลด */
+async function unlinkCustomerJobs(fromId) {
+  await CalendarEvent.updateMany({ customerId: fromId }, { $set: { customerId: null } }, { skipCustomerResolve: true });
 }
+
+/**
+ * ชื่อหลักยังไม่มีบริษัท แต่รายชื่อที่รวม/ผูกเข้ามามี → เติมบริษัทให้ชื่อหลัก (ผู้ใช้เลือกในกล่องยืนยัน)
+ * ไม่ทำแบบนี้ ชื่อบริษัทในงานเดิมจะหายไปตอนเปลี่ยนเป็นชื่อหลักที่ไม่มีบริษัท
+ */
+async function companyTaken(company, target, exceptIds = []) {
+  if (!company || clean(target.cCompany)) return false;
+  const hit = await registry.resolve(company, target.cSite);
+  return Boolean(hit) && ![String(target._id), ...exceptIds.map(String)].includes(String(hit.customer._id));
+}
+async function adoptCompany(target, company, total) {
+  if (!company || clean(target.cCompany)) return;
+  const old = { company: "", site: target.cSite };
+  target.cCompany = company;
+  registry.addAlias(target, old.company, old.site);
+  registry.dropSelfAlias(target);
+  await target.save();
+  total.add(await registry.renameEverywhere(old, { company, site: target.cSite }, target._id));
+}
+const COMPANY_TAKEN = "มีลูกค้าชื่อบริษัทและโครงการนี้อยู่ในทะเบียนแล้ว เลือกรายการนั้นเป็นชื่อหลักแทน";
 
 /**
  * POST /api/customer/link { customerId, pairs:[{company, site}] } — ชื่อที่พิมพ์ในงาน (ไม่อยู่ในทะเบียน) คือลูกค้ารายนี้
@@ -334,16 +364,18 @@ router.post("/link", verifyToken, requireMaster, async (req, res) => {
     if (!target) return res.status(404).json({ message: "ไม่พบลูกค้าในทะเบียน" });
     const pairs = (Array.isArray(req.body.pairs) ? req.body.pairs : [req.body]).map((p) => ({ company: clean(p.company), site: clean(p.site) })).filter((p) => p.site);
     if (!pairs.length) return res.status(400).json({ message: "ต้องระบุชื่อโครงการ" });
+    const company = clean(req.body.company);
+    if (await companyTaken(company, target)) return res.status(409).json({ message: COMPANY_TAKEN });
     const to = { company: target.cCompany || "", site: target.cSite };
-    const total = { events: 0, dispatch: 0, expenses: 0, purchase: 0 };
+    const total = registry.movedTotal();
     for (const p of pairs) {
-      const r = await registry.renameEverywhere(p, to, target._id);
-      Object.keys(total).forEach((k) => { total[k] += r[k]; });
+      total.add(await registry.renameEverywhere(p, to, target._id));
       registry.addAlias(target, p.company, p.site);
     }
     await target.save();
-    registry.invalidate();
-    res.json({ customer: target, moved: total });
+    await adoptCompany(target, company, total);
+    await registry.syncAllEvents();
+    res.json({ customer: target, moved: total.result() });
   } catch (err) {
     console.error("❌ ผูกชื่อกับลูกค้าไม่สำเร็จ:", err);
     res.status(500).json({ message: "ผูกชื่อกับลูกค้าไม่สำเร็จ" });
@@ -356,18 +388,28 @@ router.post("/adopt", verifyToken, requireMaster, async (req, res) => {
     const pairs = (Array.isArray(req.body.pairs) ? req.body.pairs : [req.body]).map((p) => ({ company: clean(p.company), site: clean(p.site) })).filter((p) => p.site && p.site !== "-");
     if (!pairs.length) return res.status(400).json({ message: "ต้องระบุชื่อโครงการ" });
     const created = [];
+    let joined = 0;
     for (const p of pairs) {
+      // 🐛 (20 ธ.ค. 2569) เลือกหลายชื่อที่เป็นรายเดียวกัน (พิมพ์ต่างกัน) → เข้าแถวเดียว ไม่สร้างรายชื่อซ้ำขึ้นมาใหม่
+      registry.invalidate();
+      const hit = await registry.resolve(p.company, p.site);
+      if (hit) {
+        const doc = await Customer.findById(hit.customer._id);
+        registry.addAlias(doc, p.company, p.site);
+        await doc.save();
+        joined += 1;
+        continue; // งานของชื่อนี้ถูกผูก/ปรับชื่อในรอบซิงก์ด้านล่าง
+      }
       await Customer.updateOne(
         { cCompany: p.company, cSite: p.site },
         { $setOnInsert: { cCompany: p.company, cSite: p.site, userId: req.userId } },
         { upsert: true },
       );
       const doc = await Customer.findOne({ cCompany: p.company, cSite: p.site }).lean();
-      await registry.renameEverywhere(p, p, doc._id);
       created.push(doc);
     }
-    registry.invalidate();
-    res.json({ customers: created });
+    await registry.syncAllEvents();
+    res.json({ customers: created, joined });
   } catch (err) {
     console.error("❌ เพิ่มลูกค้าเข้าทะเบียนไม่สำเร็จ:", err);
     res.status(500).json({ message: "เพิ่มลูกค้าเข้าทะเบียนไม่สำเร็จ" });
@@ -418,7 +460,9 @@ router.post(
     try {
       const userId = req.userId;
 
-      const { cCompany, cSite,  cEmail, cName, address, tel, tax } = req.body;
+      const { cEmail, cName, address, tel, tax } = req.body;
+      const cCompany = clean(req.body.cCompany);
+      const cSite = clean(req.body.cSite);
 
       // ✅ (10 ธ.ค. 2569 เฟส 2) กันรายชื่อซ้ำที่พิมพ์ต่างกัน — ชื่อที่เทียบแล้วตรงกับลูกค้าเดิม (หรือชื่อเดิมที่เคยรวมไว้) ไม่สร้างแถวใหม่
       const dup = await registry.resolve(cCompany, cSite);
@@ -441,9 +485,8 @@ router.post(
         userId,
       });
       const newCustomer = await customer.save({});
-      registry.invalidate();
-      // งานที่พิมพ์ชื่อนี้ไว้ก่อนแล้ว → ผูกกับแถวใหม่ทันที
-      registry.renameEverywhere({ company: clean(cCompany), site: clean(cSite) }, { company: clean(cCompany), site: clean(cSite) }, newCustomer._id).catch(() => {});
+      // งานที่พิมพ์ชื่อนี้ไว้ก่อนแล้ว → ผูกกับแถวใหม่ก่อนตอบกลับ (หน้าจอดึงใหม่แล้วจำนวนงานตรงทันที)
+      await registry.syncAllEventsSafe();
 
       res
         .status(201)
@@ -484,7 +527,18 @@ router.put(
       }
       const oldName = { company: existingCustomer.cCompany || "", site: existingCustomer.cSite };
 
-      const { cCompany, cSite, cEmail, cName,  address, tel, tax} = req.body;
+      const { cEmail, cName,  address, tel, tax} = req.body;
+      const cCompany = req.body.cCompany === undefined ? undefined : clean(req.body.cCompany);
+      const cSite = req.body.cSite === undefined ? undefined : clean(req.body.cSite);
+      // เปลี่ยนชื่อไปตรงกับลูกค้าอีกราย (รวมชื่อที่พิมพ์ต่างกัน) → ไม่ให้เกิดรายชื่อซ้ำ ให้ไปรวมรายชื่อแทน
+      const nextName = { company: cCompany ?? oldName.company, site: cSite ?? oldName.site };
+      const renamed = clean(nextName.company) !== clean(oldName.company) || clean(nextName.site) !== clean(oldName.site);
+      registry.invalidate();
+      const other = renamed ? await registry.resolve(nextName.company, nextName.site) : null;
+      if (other && String(other.customer._id) !== id) {
+        const name = [other.customer.cCompany, other.customer.cSite].filter(Boolean).join(" · ");
+        return res.status(409).json({ message: `มีลูกค้ารายนี้อยู่แล้ว: ${name} · ถ้าเป็นรายเดียวกันให้รวมที่แท็บ "ตรวจข้อมูลซ้ำ"` });
+      }
 
       const imageUrl = req.imageUrl;
 
@@ -508,9 +562,13 @@ router.put(
       //    เดิมแก้ชื่อในทะเบียนแล้วงานเก่ายังเป็นชื่อเดิม = หลุดจากลูกค้ารายนี้ทันที (ภาพรวมลูกค้า/พิกัด/ผู้ติดต่อไม่ขึ้น)
       let moved = null;
       if (saved && (clean(saved.cCompany) !== clean(oldName.company) || clean(saved.cSite) !== clean(oldName.site))) {
-        moved = await registry.renameEverywhere(oldName, { company: saved.cCompany || "", site: saved.cSite }, saved._id);
+        const total = registry.movedTotal();
+        total.add(await registry.renameEverywhere(oldName, { company: saved.cCompany || "", site: saved.cSite }, saved._id, saved._id));
+        moved = total.result();
         registry.addAlias(saved, oldName.company, oldName.site);
+        registry.dropSelfAlias(saved);
         await saved.save();
+        await registry.syncAllEventsSafe();
       }
       registry.invalidate();
 
@@ -544,8 +602,8 @@ router.delete("/:id", verifyToken, async (req, res) => {
 
     // Delete file from database
     await Customer.findByIdAndDelete(id);
-    await Events_unlinkCustomer(id, null);
-    registry.invalidate();
+    await unlinkCustomerJobs(id);
+    await registry.syncAllEventsSafe();
 
     res.status(200).send("Product deleted successfully");
   } catch (err) {

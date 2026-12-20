@@ -20,6 +20,7 @@ const financeDocsRouter = require("./financeDocs");
 const salesDocsRouter = require("./salesDocs");
 // ✅ (10 ธ.ค. 2569) ทะเบียนสินค้า / บริการ ของเอกสารขาย
 const salesItemsRouter = require("./salesItems");
+const moneyLogRouter = require("./moneyLog"); // 💰 (20 ธ.ค. 2569 ERP เฟส 7) ประวัติแก้ไขรายการเงิน
 const taxRouter = require("./tax"); // 🧾 (14 ธ.ค. 2569) 50 ทวิ · ภ.ง.ด.3/53 · ภาษีซื้อ
 const tasksRouter = require("./tasks"); // ⏰ (15 ธ.ค. 2569) ศูนย์งาน — เตือนคนที่ใบของฉันค้างอยู่
 const commentsRouter = require("./comments"); // 💬 (14 ธ.ค. 2569 ERP เฟส 5) ความคิดเห็น · @กล่าวถึง · ไทม์ไลน์
@@ -81,6 +82,7 @@ router.use("/finance-docs", financeDocsRouter);
 router.use("/sales-docs", salesDocsRouter);
 router.use("/sales-items", salesItemsRouter);
 router.use("/tax", taxRouter);
+router.use("/money-log", moneyLogRouter);
 router.use("/comments", commentsRouter);
 router.use("/tasks", tasksRouter);
 router.use("/seller-companies", sellerCompaniesRouter);

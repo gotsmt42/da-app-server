@@ -21,6 +21,8 @@ const { thaiDate } = require("../../utils/thaiDate");
 
 const { sendPushToUsers } = require("../../services/PushNotify");
 const { billingStatus } = require("../../utils/billing");
+const ML = require("../../services/moneyLog");
+const billRef = (event) => ({ kind: "billing", refId: event._id, refLabel: ML.jobRefLabel(event), url: `/finance?tab=billing&jobId=${event._id}` });
 
 /** แจ้งผู้เกี่ยวข้องกับงานเมื่อบันทึกรับเงิน — ผู้รับผิดชอบ · ผู้ลงงาน · หัวหน้าทีม (ยกเว้นคนที่บันทึก) */
 async function notifyPayment(event, amount, actorId) {
@@ -92,6 +94,7 @@ module.exports = (router) => {
 
       const amounts = computeBillingAmounts({ amountBeforeVat: base, vatRate, whtRate });
       const prev = event.billing || {};
+      const prevBill = ML.snap({ v: event.billing || {} }).v; // 💰 ค่าก่อนแก้ (event.billing ถูกเขียนทับด้านล่าง)
 
       // ✅ (10 ธ.ค. 2569 เฟส 3) ออกใบแจ้งหนี้ "ในระบบ" ไปแล้ว — ยอด/เลขที่ต้องตรงกับใบที่ออกเสมอ
       //    แก้ยอดหรือเลขที่ไม่ได้จนกว่าจะยกเลิกใบนั้น (แก้วันที่/เครดิตเทอม/หมายเหตุ ได้ตามปกติ)
@@ -131,15 +134,19 @@ module.exports = (router) => {
 
       event.activityLog = event.activityLog || [];
       const actor = financeActor(req);
+      // เคยวางบิลแล้ว = แก้ไข → บอก เดิม → ใหม่ · ครั้งแรก = บันทึกยอดที่วาง
+      const billChanges = prevBill.invoicedAt ? ML.diff(prevBill, event.billing, ML.SPECS.billing) : [];
       event.activityLog.push({
         action: "billing_updated",
-        detail: `วางบิล ${amounts.netAmount.toLocaleString("th-TH")} บาท (ก่อน VAT ${amounts.amountBeforeVat.toLocaleString("th-TH")}) ครบกำหนด ${thaiDate(computeDueAt(billedAt, term))}`,
+        detail: billChanges.length ? `แก้ข้อมูลวางบิล · ${ML.changesText(billChanges)}`
+          : `วางบิล ${amounts.netAmount.toLocaleString("th-TH")} บาท (ก่อน VAT ${amounts.amountBeforeVat.toLocaleString("th-TH")}) ครบกำหนด ${thaiDate(computeDueAt(billedAt, term))}`,
         userId: actor.id,
         userName: actor.name,
         timestamp: new Date(),
       });
 
       await event.save();
+      await ML.record(req, { ...billRef(event), changes: billChanges });
       res.json({ event: event.toObject() });
     } catch (err) {
       console.error("❌ Error saving billing:", err);
@@ -345,6 +352,7 @@ module.exports = (router) => {
       if (req.body.receiptNo !== undefined && item.receiptDocId && String(req.body.receiptNo || "").trim() !== String(item.receiptNo || "")) {
         return res.status(409).json({ message: `รายการนี้ออกใบเสร็จในระบบแล้ว (เลขที่ ${item.receiptNo}) — ยกเลิกใบเสร็จก่อนจึงจะแก้เลขที่ได้` });
       }
+      const prevReceiptNo = item.receiptNo || "";
       if (req.body.receiptNo !== undefined) {
         item.receiptNo = String(req.body.receiptNo || "").trim();
       }
@@ -378,6 +386,10 @@ module.exports = (router) => {
       });
 
       await event.save();
+      await ML.record(req, {
+        ...billRef(event),
+        changes: ML.diff({ v: prevReceiptNo }, { v: item.receiptNo }, [["v", `เลขที่ใบเสร็จ (รับเงิน ${ML.FORMAT.money(item.amount)})`]]),
+      });
       res.json({ event: event.toObject() });
     } catch (err) {
       console.error("❌ Error updating payment:", err);
@@ -402,16 +414,18 @@ module.exports = (router) => {
 
       const actor = financeActor(req);
       const removedAmount = Number(item.amount) || 0;
+      const removedText = [ML.FORMAT.money(removedAmount), item.paidAt && `รับเมื่อ ${thaiDate(item.paidAt)}`, item.receiptNo && `ใบเสร็จ ${item.receiptNo}`].filter(Boolean).join(" · ");
       item.deleteOne();
       event.activityLog = event.activityLog || [];
       event.activityLog.push({
         action: "payment_removed",
-        detail: `ลบรายการรับเงิน ${removedAmount.toLocaleString("th-TH")} บาท`,
+        detail: `ลบรายการรับเงิน ${removedText}`,
         userId: actor.id,
         userName: actor.name,
         timestamp: new Date(),
       });
       await event.save();
+      await ML.record(req, { ...billRef(event), action: "deleted", changes: [{ label: "รายการรับเงิน", from: removedText, to: "(ลบออก)" }] });
       res.json({ event: event.toObject() });
     } catch (err) {
       console.error("❌ Error removing payment:", err);

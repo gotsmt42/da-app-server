@@ -23,6 +23,7 @@ const { round2 } = require("../utils/billing");
 const { buildAging } = require("../utils/arAging");
 const registry = require("../services/customerRegistry");
 const svc = require("../services/salesDocService");
+const ML = require("../services/moneyLog");
 
 const router = express.Router();
 const INVOICE_KINDS = ["invoice", "tax_invoice"];
@@ -207,6 +208,10 @@ router.post("/:id/cancel", verifyToken, async (req, res) => {
     doc.cancelReason = reason;
     doc.log = [...(doc.log || []), { at: new Date(), by: actorName(req.user), action: "cancelled", detail: reason }];
     await doc.save();
+    await ML.record(req, {
+      kind: "salesDoc", action: "cancelled", refId: doc._id, refLabel: [svc.TYPES[doc.docType]?.label, doc.docNumber, doc.customer?.name].filter(Boolean).join(" · "),
+      url: `/sales-docs/${String(doc.docType).replace(/_/g, "-")}/${doc._id}`, reason, changes: [{ label: "รวมทั้งสิ้น", from: ML.FORMAT.money0(doc.amounts?.total), to: "(ยกเลิก)" }],
+    });
     if (event?.billing) {
       if (String(event.billing.invoiceDocId || "") === String(doc._id)) {
         event.billing.invoiceDocId = null;

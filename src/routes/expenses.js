@@ -23,6 +23,7 @@ const streamifier = require("streamifier");
 
 const Expense = require("../models/Expense");
 const BankAccount = require("../models/BankAccount");
+const ML = require("../services/moneyLog");
 const { BANKS, bankByCode, digitsOnly, validateAccount } = require("../config/banks");
 const User = require("../models/User");
 const OrgSetting = require("../models/OrgSetting");
@@ -289,6 +290,9 @@ const log = (doc, action, detail, me) => {
   doc.activityLog = doc.activityLog || [];
   doc.activityLog.push({ action, detail, userId: me.userId, userName: me.name, timestamp: new Date() });
 };
+
+// 💰 (20 ธ.ค. 2569 ERP เฟส 7) อ้างอิงในประวัติแก้ไขรายการเงิน
+const moneyRef = (d) => ({ kind: "expense", refId: d._id, refLabel: [d.docNo, d.subject, d.requester?.name].filter(Boolean).join(" · "), url: `/expenses/${d._id}` });
 
 const uploadToCloud = async (file, folder, uploadedBy = "", kind = "other", stage = "") => {
   const originalName = Buffer.from(file.originalname, "latin1").toString("utf8");
@@ -1133,6 +1137,14 @@ const resolvePayTo = async (accountId, requesterUserId) => {
   };
 };
 
+/** 💰 (20 ธ.ค. 2569 ERP เฟส 7) เปลี่ยนปลายทางเงินของพนักงาน = ต้องตามได้ว่าใครเปลี่ยน (บัญชีที่ลบแล้วไม่เหลือร่องรอยในทะเบียน) */
+const bankFacts = (a) => (a ? { bankName: bankByCode(a.bankCode)?.name || a.bankCode, accountNo: a.accountNo, accountName: a.accountName } : {});
+const recordBank = async (req, action, userId, before, after) => {
+  const owner = await User.findById(userId).select("fname lname username").lean().catch(() => null);
+  const to = action === "deleted" ? {} : bankFacts(after);
+  return ML.record(req, { kind: "bank", action, refId: userId, refLabel: owner ? fullNameOf(owner) : "พนักงาน", changes: ML.diff(bankFacts(before), to, ML.SPECS.bank) });
+};
+
 /** ตั้งบัญชีนี้เป็นบัญชีหลัก = ปลดบัญชีหลักอื่นของคนเดียวกันออก (มีบัญชีหลักได้บัญชีเดียว) */
 const makeDefault = async (userId, accountId) => {
   await BankAccount.updateMany({ userId, _id: { $ne: accountId } }, { $set: { isDefault: false } });
@@ -1180,6 +1192,7 @@ router.post("/bank-accounts", verifyToken, async (req, res) => {
       throw e;
     }
     if (acc.isDefault) await makeDefault(userId, acc._id);
+    await recordBank(req, "created", userId, null, acc);
     res.status(201).json({ account: bankAccountView(await BankAccount.findById(acc._id).lean()) });
   } catch (err) {
     console.error("❌ เพิ่มบัญชีรับเงินไม่สำเร็จ:", err);
@@ -1193,6 +1206,7 @@ router.put("/bank-accounts/:accountId", verifyToken, async (req, res) => {
     const acc = /^[a-f0-9]{24}$/i.test(id) ? await BankAccount.findById(id) : null;
     if (!acc) return res.status(404).json({ message: "ไม่พบบัญชีนี้" });
     if (!canManageBankOf(req, acc.userId)) return res.status(403).json({ message: "คุณไม่มีสิทธิ์แก้ไขบัญชีนี้" });
+    const before = ML.snap(acc);
 
     if (req.body.bankCode !== undefined || req.body.accountNo !== undefined) {
       const bankCode = String(req.body.bankCode ?? acc.bankCode).trim().toUpperCase();
@@ -1214,6 +1228,7 @@ router.put("/bank-accounts/:accountId", verifyToken, async (req, res) => {
       throw e;
     }
     if (req.body.isDefault === true) await makeDefault(acc.userId, acc._id);
+    await recordBank(req, "edited", acc.userId, before, acc);
     res.json({ account: bankAccountView(await BankAccount.findById(acc._id).lean()) });
   } catch (err) {
     console.error("❌ แก้ไขบัญชีรับเงินไม่สำเร็จ:", err);
@@ -1228,6 +1243,7 @@ router.delete("/bank-accounts/:accountId", verifyToken, async (req, res) => {
     if (!acc) return res.status(404).json({ message: "ไม่พบบัญชีนี้" });
     if (!canManageBankOf(req, acc.userId)) return res.status(403).json({ message: "คุณไม่มีสิทธิ์ลบบัญชีนี้" });
     await BankAccount.deleteOne({ _id: acc._id });
+    await recordBank(req, "deleted", acc.userId, acc, null);
     // ✅ ลบบัญชีหลักทิ้ง — เลื่อนบัญชีที่ใช้ล่าสุดขึ้นเป็นบัญชีหลักแทน ไม่ปล่อยให้คนนั้นไม่มีบัญชีหลักเลย
     if (acc.isDefault) {
       const next = await BankAccount.findOne({ userId: acc.userId }).sort({ updatedAt: -1 }).lean();
@@ -1820,6 +1836,7 @@ router.put("/:id", verifyToken, upload.array("files", 15), async (req, res) => {
     const me = actor(req);
     const wasRejected = doc.status === "rejected";
     const requesterBefore = String(doc.requester?.userId || "");
+    const before = ML.snap(doc);
 
     if (req.body.subject !== undefined) {
       const subject = String(req.body.subject || "").trim().slice(0, 300);
@@ -1947,15 +1964,21 @@ router.put("/:id", verifyToken, upload.array("files", 15), async (req, res) => {
       await sealRequester(req, doc);
     }
 
+    const changes = [
+      ...ML.diff(before, doc, ML.SPECS.expense),
+      ...ML.diffItems(before.items, doc.items, { name: "description", qty: "qty", unit: "unit", price: "unitPrice", amount: "amount" }),
+    ];
+    const changed = changes.length ? ` · ${ML.changesText(changes)}` : "";
     if (wasRejected) {
       doc.status = "pending";
       doc.submittedAt = new Date();
       doc.rejectReason = "";
-      log(doc, "resubmitted", `แก้ไขและส่งใหม่ · ${fullBaht(doc.total)}`, me);
+      log(doc, "resubmitted", `แก้ไขและส่งใหม่ · ${fullBaht(doc.total)}${changed}`, me);
     } else {
-      log(doc, "updated", `แก้ไขใบ · ${fullBaht(doc.total)}`, me);
+      log(doc, "updated", `แก้ไขใบ · ${fullBaht(doc.total)}${changed}`, me);
     }
     await doc.save();
+    await ML.record(req, { ...moneyRef(doc), changes });
 
     if (wasRejected) {
       // ✅ ส่งใหม่ = เริ่มขั้นตรวจสอบใหม่ทั้งสาย (ผลตรวจ/อนุมัติเดิมถูกล้างไปตอนตีกลับแล้ว)
@@ -2358,6 +2381,7 @@ router.post("/:id/revert", verifyToken, async (req, res) => {
     log(doc, "reverted", `ย้อนขั้น: ${REVERT_LABEL[from] || from} → ${REVERT_LABEL[to] || to} · เหตุผล: ${reason}`, me);
     await doc.save();
     if (advance) await advance.save();
+    await ML.record(req, { ...moneyRef(doc), action: "reverted", reason, changes: [{ label: "ขั้นอนุมัติ", from: REVERT_LABEL[from] || from, to: REVERT_LABEL[to] || to }] });
 
     notifyUsers(ownersOf(doc), me, {
       title: `↩️ ${labelOf(doc)}ถูกย้อนขั้นอนุมัติ`,
@@ -2426,6 +2450,7 @@ router.post("/:id/cancel", verifyToken, async (req, res) => {
     }
     await doc.save();
     if (advance) await advance.save();
+    await ML.record(req, { ...moneyRef(doc), action: "cancelled", reason, changes: [{ label: "ยอดรวม", from: ML.FORMAT.money0(doc.total), to: "(ยกเลิก)" }] });
 
     notifyUsers(ownersOf(doc), me, {
       title: `🚫 ${labelOf(doc)}ถูกยกเลิก`,
