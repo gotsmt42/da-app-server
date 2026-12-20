@@ -4,14 +4,13 @@ const CalendarEvent = require("../models/Events");
 const User = require("../models/User");
 const { sendPushToUsers, sendPushToRoles } = require("./PushNotify");
 const { SUPERVISOR_ROLES, DEPARTMENT, effectiveCapabilities, normalizeRank } = require("../config/roles");
+const followUp = require("./followUp");
 const NotifyLog = require("../models/NotifyLog");
 const { billingStatus } = require("../utils/billing");
 const { DEFAULT_INTERVAL_MONTHS, totalRoundsOf, roundLabelOf } = require("../utils/contractVisits");
 const { formatThai } = require("../utils/thaiDate");
 
-// ✅ เกณฑ์เดียวกับฝั่ง frontend (Operation/index.js) — เลยกำหนดวันสิ้นสุดงานตามแผนจริงมาแล้ว
-// อย่างน้อย 1 สัปดาห์ ถือว่า "ค้างงาน" ต้องแจ้งเตือน
-const WARNING_DAYS_AFTER_END = 7;
+// จำนวนวันที่ถือว่าค้าง/ต้องส่งต่อ ตั้งได้ที่หน้า "กฎการเตือนงานค้าง" (config/notifyRules.js) — เกิน 2 สัปดาห์ = หนัก (isSevereDays ฝั่งหน้าจอ)
 const SEVERE_DAYS_AFTER_END = 14;
 
 // ✅ ลายเซ็นเดียวกับที่ใช้จัดกลุ่มงานหลายวันไม่ติดกันฝั่ง frontend (jobGroupId ก่อน ไม่มีก็ fallback
@@ -55,61 +54,22 @@ function resolveResponsibleUser(sessions, userById, userByFname) {
 // แจ้งเตือน "เป็นระยะๆ" ผ่านหน้าจอจริงของช่าง ไม่ใช่แค่ badge เงียบๆ ในแอป
 async function checkAndNotifyOverdueJobs() {
   try {
-    const events = await CalendarEvent.find({
-      status: { $ne: "ดำเนินการเสร็จสิ้น" },
-      closeRequested: { $ne: true },
-      // ⚠️ นับเฉพาะงานฝ่ายบริการ
-      // 🐛 ที่แก้: นัดของเซลมีสถานะ "กำลังรอยืนยัน" เหมือนงานช่าง และไม่มีวันถูกกด "ปิดงาน"
-      // (ไม่มีขั้นตอนนั้นในสายขาย) จึงถูกนับเป็น "งานค้าง" ตลอดกาลแล้วยิงเตือนหัวหน้าทุกวัน
-      // ⚠️ ต้องรวม null/ไม่มีฟิลด์ด้วย — แผนงานเดิมทั้งระบบสร้างก่อนมีฟิลด์นี้
-      department: { $in: [DEPARTMENT.SERVICE, null] },
-    })
-      .select("company site title system team time jobGroupId jobNo resPerson userId end start allDay responsiblePersonId responsiblePerson")
-      .lean();
-
-    if (events.length === 0) return;
-
-    // ✅ งานที่เข้าหลายวันไม่ติดกัน (ผูกด้วย jobGroupId/ลายเซ็นเดียวกัน) ต้องนับเป็น "1 งาน" และคิด
-    // ค้างจากวันสุดท้ายของทั้งชุด ไม่ใช่นับ/คิดแยกทีละแถว (เทียบ pattern เดียวกับหน้า Operation)
-    const bySignature = new Map();
-    events.forEach((e) => {
-      const key = getGroupKey(e);
-      if (!bySignature.has(key)) bySignature.set(key, []);
-      bySignature.get(key).push(e);
-    });
-
-    const overdueJobs = []; // { sessions, daysPastDue }
-    bySignature.forEach((sessions) => {
-      let lastPlanEnd = null;
-      sessions.forEach((e) => {
-        const end = e.end
-          ? moment(e.end).subtract(e.allDay ? 1 : 0, "days")
-          : moment(e.start);
-        if (!lastPlanEnd || end.isAfter(lastPlanEnd)) lastPlanEnd = end;
-      });
-      const daysPastDue = moment().startOf("day").diff(lastPlanEnd.startOf("day"), "days");
-      // ✅ ใช้ > แทน >= — วันที่ครบพอดี 7 วันยังไม่ถือว่า "เกิน" 1 สัปดาห์ (เทียบเกณฑ์เดียวกับ
-      // isFlaggedDays ใน utils/overdueJobs.js ฝั่ง frontend)
-      if (daysPastDue > WARNING_DAYS_AFTER_END) overdueJobs.push({ sessions, daysPastDue });
-    });
-
+    // ✅ (21 ธ.ค. 2569 ERP เฟส 6) หางานค้างที่ services/followUp.js — เกณฑ์เดียวกับหน้าจอ (ไม่นับงานที่ยังไม่ยืนยัน/ยังไม่อนุมัติ)
+    //    งานที่ไม่มีช่างรับผิดชอบ หรือช่างลาอยู่ = ไม่เตือนที่นี่ ไปอยู่ในสรุปของหัวหน้า (sendFollowUpDigest)
+    const { overdueJobs: rule } = await followUp.getRules();
+    const overdueJobs = await followUp.loadOverdueJobs(rule.remind);
     if (overdueJobs.length === 0) return;
 
-    const allUsers = await User.find({}).select("fname lname username rank role").lean();
-    const userById = new Map(allUsers.map((u) => [u._id.toString(), u]));
-    const userByFname = uniqueNameMap(allUsers); // 🔁 (19 ธ.ค. 2569) ชื่อซ้ำ = ไม่เดา (utils/personMatch.js)
-
-    // ✅ แจ้งเฉพาะช่าง — ถ้าหาผู้รับผิดชอบจริงไม่เจอ หรือดันไปตรงกับแอดมิน/manager (เช่น เป็นคนสร้าง
-    // event เองแต่ไม่ได้เป็นคนรับผิดชอบ) ให้ข้าม ไม่ใช่เป้าหมายของการแจ้งเตือนนี้
+    const people = await followUp.loadPeople();
     const overdueByTech = new Map();
-    overdueJobs.forEach(({ sessions, daysPastDue }) => {
-      const user = resolveResponsibleUser(sessions, userById, userByFname);
-      if (!user || user.role !== "technician") return;
+    overdueJobs.forEach(({ sessions, days }) => {
+      const { user } = followUp.jobOwner(sessions, people, resolveResponsibleUser);
+      if (!user) return;
       const techId = user._id.toString();
       if (!overdueByTech.has(techId)) overdueByTech.set(techId, []);
       // ✅ เก็บ id ตัวแทนของงานนี้ไว้ด้วย (เอา session แรกพอ) ไม่ใช่แค่จำนวนวันที่ค้างเฉยๆ — ใช้พาไปที่
       // งานนั้นตรงๆ ได้เลยถ้าช่างคนนี้มีงานค้างแค่งานเดียว ไม่ต้องเปิด /operation แล้วไล่หาเอง
-      overdueByTech.get(techId).push({ daysPastDue, id: sessions[0]._id.toString() });
+      overdueByTech.get(techId).push({ daysPastDue: days, id: sessions[0]._id.toString() });
     });
 
     for (const [techId, jobs] of overdueByTech.entries()) {
@@ -229,7 +189,7 @@ async function checkAndNotifyStaleQuotations() {
     const staleByTech = new Map();
     staleJobs.forEach(({ sessions, jobId }) => {
       const user = resolveResponsibleUser(sessions, userById, userByFname);
-      if (!user || user.role !== "technician") return;
+      if (!user || !followUp.isTech(user)) return; // 🐛 (21 ธ.ค. 2569) เดิมเทียบ user.role — ดู followUp.jobOwner
       const techId = user._id.toString();
       if (!staleByTech.has(techId)) staleByTech.set(techId, []);
       staleByTech.get(techId).push(jobId);
@@ -703,33 +663,13 @@ async function checkAndNotifyUnackedJobs() {
  *   (งานที่ลงตารางแล้วมีตัวเตือนของสายงานช่างอยู่แล้ว: รับทราบงาน · งานค้าง)
  * ผู้รับ: ผู้รับผิดชอบงาน (ไม่มี → คนที่รับงาน) · วันละครั้งต่อคนต่องานจนกว่าจะขยับขั้น
  */
-const STALL_DAYS = 2;
 async function checkAndNotifyStalledIntake() {
   try {
-    const cutoff = new Date(Date.now() - STALL_DAYS * 86400000);
-    const rows = await CalendarEvent.find({
-      intakeAt: { $ne: null }, cancelledAt: null, noteDoneAt: null,
-      $or: [
-        { unscheduled: true, intakeAt: { $lt: cutoff } },
-        { noVisit: true, unscheduled: { $ne: true }, deliveredAt: { $lt: cutoff }, "invoiceFiles.0": { $exists: false }, "billing.invoicedAt": null },
-      ],
-    }).select("_id title site company jobNo intakeAt deliveredAt unscheduled noVisit intakeNote description responsiblePersonId userId plannedMonth").lean();
-    for (const e of rows) {
+    const { intake: rule } = await followUp.getRules();
+    for (const { e, days, what } of await followUp.loadStalledIntake(rule.remind)) {
       const uid = String(e.responsiblePersonId || e.userId || "");
       if (!uid) continue;
-      let since = e.unscheduled ? e.intakeAt : e.deliveredAt;
-      // 🐛 (20 ต.ค. 2569 ผู้ใช้: "ทำไมขึ้นค้างงาน ทั้งที่กำหนดเข้าเดือน ม.ค.") งานที่วางแผนเข้าเดือนข้างหน้ายังไม่ค้าง
-      //    นับจากต้นเดือนที่วางแผน (ถ้าช้ากว่าวันรับงาน) — ตรงกับหน้า "รับงาน" ฝั่งแอป
-      if (e.unscheduled && !e.noVisit && !e.intakeNote && /^\d{4}-\d{2}$/.test(String(e.plannedMonth || ""))) {
-        const planStart = new Date(`${e.plannedMonth}-01T00:00:00+07:00`);
-        if (planStart > new Date(since)) since = planStart;
-      }
-      const days = Math.floor((Date.now() - new Date(since).getTime()) / 86400000);
-      if (days < STALL_DAYS) continue;
       if (!(await NotifyLog.claimOncePerDay("stalled-intake", String(e._id), uid))) continue;
-      const what = e.intakeNote ? "บันทึกงานยังไม่ได้ทำ"
-        : e.unscheduled ? (e.noVisit ? "ยังไม่ส่งมอบ" : "ยังไม่ส่งลงตาราง")
-          : "ส่งมอบแล้วแต่ยังไม่วางบิล";
       const label = e.intakeNote ? String(e.description || "บันทึกงาน").slice(0, 60) : `${e.title || "งาน"} · ${e.site || e.company || "-"}`;
       await sendPushToUsers(uid, {
         title: `⏰ ${what} ${days} วันแล้ว`,
@@ -828,6 +768,7 @@ async function checkAndNotifyMissingCheckin() {
 }
 
 module.exports = {
+  resolveResponsibleUser,
   checkAndNotifyUnconfirmedJobs,
   checkAndNotifyMissingCheckin,
   checkAndNotifyStalledIntake,

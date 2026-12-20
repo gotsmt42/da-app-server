@@ -176,6 +176,7 @@ function registerJobflow(router) {
         url: `/operation/${ev._id}`,
         tag: `ack-decline-${ev.jobGroupId || ev._id}`,
         renotify: true,
+        urgent: true, // ช่างไม่รับงาน = ต้องหาคนใหม่ทันที → ไปทาง LINE ด้วย
       };
       sendPushToRoles(ranks, push).catch((e) => console.error("❌ push ack-decline:", e.message));
       const extra = [ev.responsiblePersonId, ev.userId].filter((x) => x && String(x) !== uid);

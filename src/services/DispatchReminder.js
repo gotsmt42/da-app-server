@@ -16,8 +16,7 @@ const Dispatch = require("../models/Dispatch");
 const NotifyLog = require("../models/NotifyLog");
 const { sendPushToRoles } = require("./PushNotify");
 const { SUPERVISOR_ROLES } = require("../config/roles");
-
-const UNASSIGNED_HOURS = 24; // คำขอค้างไม่ได้มอบหมายเกินเท่านี้ = หัวหน้าต้องรู้
+const { getRules } = require("./followUp");
 
 /**
  * คำขอแจ้งงานที่ค้างเกินกำหนดโดยยังไม่มีใครถูกมอบหมาย
@@ -26,7 +25,8 @@ const UNASSIGNED_HOURS = 24; // คำขอค้างไม่ได้มอ
  */
 async function checkAndNotifyUnassignedDispatch() {
   try {
-    const cutoff = moment().subtract(UNASSIGNED_HOURS, "hours").toDate();
+    const { remind } = (await getRules()).dispatch; // ตั้งได้ที่หน้า "กฎการเตือนงานค้าง"
+    const cutoff = moment().subtract(remind, "days").toDate();
     const rows = await Dispatch.find({
       status: "requested",
       requestedAt: { $lt: cutoff },
@@ -37,7 +37,7 @@ async function checkAndNotifyUnassignedDispatch() {
     const urgent = rows.filter((r) => r.priority === "urgent").length;
     await sendPushToRoles(SUPERVISOR_ROLES, {
       title: "📋 มีคำขอแจ้งงานที่ยังไม่ได้มอบหมาย",
-      body: `ค้างอยู่ ${rows.length} ใบเกิน ${UNASSIGNED_HOURS} ชั่วโมง${urgent ? ` (ด่วน ${urgent} ใบ)` : ""} กรุณาเลือกผู้รับงาน`,
+      body: `ค้างอยู่ ${rows.length} ใบเกิน ${remind} วัน${urgent ? ` (ด่วน ${urgent} ใบ)` : ""} กรุณาเลือกผู้รับงาน`,
       url: "/dispatch",
       tag: "unassigned-dispatch",
       renotify: true,
@@ -47,4 +47,4 @@ async function checkAndNotifyUnassignedDispatch() {
   }
 }
 
-module.exports = { checkAndNotifyUnassignedDispatch, UNASSIGNED_HOURS };
+module.exports = { checkAndNotifyUnassignedDispatch };

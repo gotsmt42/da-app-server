@@ -423,6 +423,7 @@ router.post("/", verifyToken, upload.array("files", 10), async (req, res) => {
       body: `${jobLabel(dispatch)}${dispatch.priority === "urgent" ? " · ⚡ ด่วน" : ""}`,
       url: `/dispatch/${dispatch._id}`,
       tag: `dispatch-${dispatch._id}`,
+      urgent: dispatch.priority === "urgent",
     }).catch((e) => console.error("push dispatch_requested:", e.message));
 
     res.status(201).json({ dispatch: dispatch.toObject() });

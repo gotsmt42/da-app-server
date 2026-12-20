@@ -74,6 +74,8 @@ router.use("/customer", customerRouter);
 router.use("/files", fileRouter);
 router.use("/events", calendarEventRouter);
 router.use("/push", pushRouter);
+// ✅ (21 ธ.ค. 2569 ERP เฟส 6) ช่องทาง LINE — มีเส้นสาธารณะ POST /line/webhook (ตรวจลายเซ็นในไฟล์นั้น)
+router.use("/line", require("./line"));
 router.use("/jobtype", jobTypeRouter);
 router.use("/systemtype", systemTypeRouter);
 router.use("/doc-number", docNumberRouter);

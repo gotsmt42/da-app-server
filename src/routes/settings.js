@@ -18,6 +18,7 @@ const {
   ALL_SYSTEM_ROLES, SYSTEM_ROLE_LABEL, SYSTEM_ROLE_DESC, SYSTEM_CAPABILITIES, DEFAULT_SYSTEM_ROLE,
 } = require("../config/roles");
 const { cloudinary } = require("../config/cloudinary");
+const { RULES, isStaged, effectiveRules, validateRules } = require("../config/notifyRules");
 
 const router = express.Router();
 
@@ -268,6 +269,58 @@ router.put("/", verifyToken, requireCap("manageSystem"), async (req, res) => {
   } catch (err) {
     console.error("❌ บันทึกตั้งค่าองค์กรไม่สำเร็จ:", err);
     res.status(500).json({ message: "บันทึกการตั้งค่าไม่สำเร็จ" });
+  }
+});
+
+// ══ กฎการเตือน/ส่งต่อเรื่องค้าง (ERP เฟส 6) — เฉพาะ Super Admin ═══════════════
+/** กฎทั้งหมด + จำนวนที่เข้าเกณฑ์ตอนนี้ + สถานะช่องทาง LINE */
+async function followUpShape(saved) {
+  const rules = effectiveRules(saved);
+  const [counts, line, linkedUsers] = await Promise.all([
+    require("../services/followUp").ruleCounts(rules).catch((err) => { console.error("❌ นับเรื่องค้างไม่สำเร็จ:", err.message); return {}; }),
+    require("../services/LineNotify").status(),
+    require("../models/NotifyPref").countDocuments({ "line.id": { $nin: ["", null] } }),
+  ]);
+  return {
+    rules: RULES.map((r) => ({
+      key: r.key, label: r.label, desc: r.desc, who: r.who, staged: isStaged(r), ...rules[r.key],
+      ...(isStaged(r) ? { min: r.min, max: r.max, count: counts[r.key] || null } : {}),
+    })),
+    line: { ...line, linkedUsers },
+  };
+}
+
+router.get("/follow-up", verifyToken, requireCap("manageSystem"), async (req, res) => {
+  try {
+    res.json(await followUpShape((await OrgSetting.current({ fresh: true })).followUpRules));
+  } catch (err) {
+    console.error("❌ ดึงกฎการเตือนไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ดึงกฎการเตือนไม่สำเร็จ" });
+  }
+});
+
+/** บันทึกกฎ — ส่งมาเฉพาะกฎที่แก้ { rules: { overdueJobs: { on, remind, escalate } } } */
+router.put("/follow-up", verifyToken, requireCap("manageSystem"), async (req, res) => {
+  try {
+    const before = effectiveRules((await OrgSetting.current({ fresh: true })).followUpRules);
+    const { rules, error } = validateRules(req.body?.rules, before);
+    if (error) return res.status(400).json({ message: error });
+    const text = (v) => [v.on ? "เปิด" : "ปิด", v.remind !== undefined ? `เตือน ${v.remind} วัน · ส่งต่อ ${v.escalate} วัน` : ""].filter(Boolean).join(" · ");
+    const changes = RULES.map((r) => ({ field: `followUp.${r.label}`, from: text(before[r.key]), to: text(rules[r.key]) })).filter((c) => c.from !== c.to);
+    const name = req.user?.fname || "";
+    await OrgSetting.updateOne(
+      { key: "org" },
+      {
+        $set: { followUpRules: rules, updatedBy: { userId: String(req.userId || ""), name } },
+        ...(changes.length ? { $push: { history: { $each: [{ at: new Date(), by: name, changes }], $position: 0, $slice: OrgSetting.HISTORY_MAX } } } : {}),
+      },
+      { upsert: true },
+    );
+    OrgSetting.clearCache();
+    res.json(await followUpShape(rules));
+  } catch (err) {
+    console.error("❌ บันทึกกฎการเตือนไม่สำเร็จ:", err);
+    res.status(500).json({ message: "บันทึกกฎการเตือนไม่สำเร็จ" });
   }
 });
 

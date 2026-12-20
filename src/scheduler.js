@@ -11,7 +11,8 @@ const {
   checkAndNotifyMissingCheckin,
 } = require("./services/OverdueReminder");
 const { checkAndNotifyUnassignedDispatch } = require("./services/DispatchReminder");
-const { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses } = require("./services/ExpenseReminder");
+const { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses, checkAndNotifyPendingDocs } = require("./services/ExpenseReminder");
+const { whenOn, sendFollowUpDigest } = require("./services/followUp");
 const { scheduleDaily } = require("./services/DailySchedule");
 const { checkAndNotifyMissingCheckout } = require("./services/CheckoutReminder");
 
@@ -30,42 +31,49 @@ const { checkAndNotifyMissingCheckout } = require("./services/CheckoutReminder")
 // (1 เรื่อง : 1 ผู้รับ : 1 วัน) อยู่แล้ว
 const STAGGER_MIN = 30;
 
+// ✅ (21 ธ.ค. 2569 ERP เฟส 6) ทุกเรื่องเปิด/ปิดได้ที่หน้า "กฎการเตือนงานค้าง" — whenOn(คีย์ของกฎ, ตัวเตือน)
 const NOTIFY_SLOTS = [
+  {
+    // สรุปเรื่องค้างที่ต้องตาม — หัวหน้าได้วันละ 1 ข้อความก่อนเริ่มงาน (และทาง LINE ถ้าผูกไว้)
+    slot: "ก่อนเริ่มงาน", hour: 8, minute: 0,
+    tasks: [{ name: "สรุปเรื่องค้างให้หัวหน้า", task: sendFollowUpDigest }],
+  },
   {
     slot: "เช้า", hour: 8, minute: 30,
     tasks: [
-      { name: "คำขอแจ้งงานค้าง", task: checkAndNotifyUnassignedDispatch },
-      { name: "งานค้าง", task: checkAndNotifyOverdueJobs },
-      { name: "สัญญาเลยกำหนดรอบ", task: checkAndNotifyOverdueContracts },
-      { name: "งานวันนี้/พรุ่งนี้ยังไม่รับทราบ", task: checkAndNotifyUnackedJobs },
+      { name: "คำขอแจ้งงานค้าง", task: whenOn("dispatch", checkAndNotifyUnassignedDispatch) },
+      { name: "งานค้าง", task: whenOn("overdueJobs", checkAndNotifyOverdueJobs) },
+      { name: "สัญญาเลยกำหนดรอบ", task: whenOn("contractRound", checkAndNotifyOverdueContracts) },
+      { name: "งานวันนี้/พรุ่งนี้ยังไม่รับทราบ", task: whenOn("ack", checkAndNotifyUnackedJobs) },
       // ✅ (20 ต.ค. 2569 ผู้ใช้: "เตือนช่างกันลืม") รับทราบแล้วแต่ยังไม่ยืนยันนัด (งานภายใน 3 วัน)
-      { name: "งานใกล้ถึงยังไม่ยืนยันนัด", task: checkAndNotifyUnconfirmedJobs },
-      { name: "งานใหม่ค้างเกิน 2 วัน", task: checkAndNotifyStalledIntake },
+      { name: "งานใกล้ถึงยังไม่ยืนยันนัด", task: whenOn("confirm", checkAndNotifyUnconfirmedJobs) },
+      { name: "งานใหม่ค้างเกิน 2 วัน", task: whenOn("intake", checkAndNotifyStalledIntake) },
       // (15 ต.ค. 2569) สรุปสัปดาห์ละครั้ง — ย้ายมาช่วงเช้า ให้เห็นตอนเริ่มงานวันจันทร์
-      { name: "สัญญาใกล้หมดอายุ (ทุกจันทร์)", task: checkAndNotifyExpiringContracts },
+      { name: "สัญญาใกล้หมดอายุ (ทุกจันทร์)", task: whenOn("contractExpiry", checkAndNotifyExpiringContracts) },
     ],
   },
   {
     // ✅ (20 ต.ค. 2569 ผู้ใช้: "ไม่กดบันทึกงานเมื่อถึงเวลา เตือนให้ชัดเจน กันลืม") — สายๆ ควรถึงหน้างานแล้ว
     slot: "สาย", hour: 10, minute: 30,
     tasks: [
-      { name: "ถึงวันเข้างานยังไม่บันทึกเข้างาน", task: checkAndNotifyMissingCheckin },
+      { name: "ถึงวันเข้างานยังไม่บันทึกเข้างาน", task: whenOn("checkin", checkAndNotifyMissingCheckin) },
     ],
   },
   {
     slot: "บ่าย", hour: 13, minute: 30,
     tasks: [
-      { name: "ใบเบิกรออนุมัติค้าง", task: checkAndNotifyPendingExpenses },
-      { name: "Advance เลยกำหนดเคลียร์ (ทุกจันทร์)", task: checkAndNotifyOverdueAdvances },
+      { name: "ใบเบิกรออนุมัติค้าง", task: whenOn("approvals", checkAndNotifyPendingExpenses) },
+      { name: "ใบขอซื้อ · OT · ใบลา · เบิกของ รออนุมัติค้าง", task: whenOn("approvals", checkAndNotifyPendingDocs) },
+      { name: "Advance เลยกำหนดเคลียร์ (ทุกจันทร์)", task: whenOn("advance", checkAndNotifyOverdueAdvances) },
     ],
   },
   {
     slot: "เย็น", hour: 16, minute: 0,
     tasks: [
-      { name: "ใบเสนอราคาค้าง (ทุกจันทร์)", task: checkAndNotifyStaleQuotations },
-      { name: "ใบวางบิลเลยกำหนด (ทุกจันทร์)", task: checkAndNotifyOverdueInvoices },
+      { name: "ใบเสนอราคาค้าง (ทุกจันทร์)", task: whenOn("quotation", checkAndNotifyStaleQuotations) },
+      { name: "ใบวางบิลเลยกำหนด (ทุกจันทร์)", task: whenOn("invoice", checkAndNotifyOverdueInvoices) },
       // ✅ (10 ธ.ค. 2569 เฟส 3) เตือนก่อนครบกำหนดชำระ 3 วัน (ทุกวัน) — ผู้รับผิดชอบงาน + สรุปให้หัวหน้า
-      { name: "ใบวางบิลใกล้ครบกำหนด", task: checkAndNotifyInvoicesDueSoon },
+      { name: "ใบวางบิลใกล้ครบกำหนด", task: whenOn("invoice", checkAndNotifyInvoicesDueSoon) },
     ],
   },
   {
@@ -73,7 +81,7 @@ const NOTIFY_SLOTS = [
     //    เลิกงานแล้วแต่ยังไม่กดออก → เตือนช่าง + สรุปให้หัวหน้า
     slot: "ค่ำ", hour: 18, minute: 30,
     tasks: [
-      { name: "เข้างานแล้วยังไม่ออกงาน", task: checkAndNotifyMissingCheckout },
+      { name: "เข้างานแล้วยังไม่ออกงาน", task: whenOn("checkout", checkAndNotifyMissingCheckout) },
     ],
   },
 ];

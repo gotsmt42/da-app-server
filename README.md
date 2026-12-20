@@ -183,7 +183,7 @@ Service นี้รันบน **Render** (ส่วนหน้าเว็�
 
 ## ตัวแปร env ที่ต้องมี
 
-ไม่มีไฟล์ `.env.example` โดยตั้งใจ (ใช้ `.env` ไฟล์เดียวจบ) — รายชื่อที่โค้ดอ่านจริงอยู่ที่นี่
+ตัวอย่างอยู่ใน `.env.example` — รายชื่อตัวแปรหลักที่โค้ดอ่านจริงอยู่ที่นี่
 ตรวจซ้ำได้เสมอด้วย:
 
 ```bash
@@ -197,11 +197,13 @@ grep -rhoE "process\.env\.[A-Z_0-9]+" src/ index.js scripts/ | sort -u
 | `APP_DATABASE` | ✅ | บูตขึ้นได้ แต่ทุก request ที่แตะข้อมูลจะค้าง/พัง |
 | `CLOUDINARY_CLOUD_NAME`<br>`CLOUDINARY_API_KEY`<br>`CLOUDINARY_API_SECRET` | ✅ | อัปโหลดรูป/ไฟล์ไม่ได้ |
 | `ANTHROPIC_API_KEY` | — | ไม่เป็นไร — แค่ปุ่ม "สแกนใบวางบิล" ไม่โผล่ (ตั้งใจออกแบบไว้แบบนั้น) |
+| `LINE_CHANNEL_ACCESS_TOKEN`<br>`LINE_CHANNEL_SECRET` | — | ไม่เป็นไร — แค่ไม่มีช่องทาง LINE (วิธีเปิดใช้อยู่ใน `ERP_PLAN.md` ของ da-app) |
 | `PORT` · `NODE_ENV` | — | Render กำหนดให้เอง ไม่ต้องตั้ง |
 
 **เคยมีใน `.env` เดิมแต่ไม่มีโค้ดตรงไหนอ่านแล้ว — ลบทิ้งได้:**
 `APP_API_URL` · `APP_API_KEY` · `HOLIDAY_API_KEY` (วันหยุดอ่านจาก `data/thai-holidays-2026-2028.json`
-แล้ว ไม่ยิง API นอก) · `APP_URL_LINE_NOTIFY` · `APP_TOKEN_LINE_NOTIFY` (`services/LineNotify.js` ถูกลบไปแล้ว)
+แล้ว ไม่ยิง API นอก) · `APP_URL_LINE_NOTIFY` · `APP_TOKEN_LINE_NOTIFY` (ของบริการ LINE Notify เดิม
+คนละตัวกับ `LINE_CHANNEL_*` ที่ใช้อยู่ใน `services/LineNotify.js` ตอนนี้)
 
 ⚠️ **ชื่อตัวแปรต้องตรงทุกตัวอักษร** — สะกดผิดแล้ว `process.env.X` จะได้ `undefined` เงียบๆ
 ไม่มี error บอกเลย

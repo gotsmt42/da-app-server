@@ -72,6 +72,8 @@ app.use("/api/signatures", express.json({ limit: "1mb" }));
 // ⚠️ บทความบนเว็บไซต์ส่งมาทั้งเรื่องเป็น JSON — ภาษาไทยใช้ 3 ไบต์ต่อตัวอักษร บทความราว 3 หมื่นตัวอักษร
 //    ก็เกิน 100kb แล้ว จะได้ 413 เงียบๆ ตอนกดบันทึก (เฉพาะเส้นผู้ดูแลเนื้อหา ไม่ขยายทั้งแอป)
 app.use("/api/web/admin", express.json({ limit: "1mb" }));
+// ⚠️ LINE webhook ต้องได้ body ดิบไปตรวจลายเซ็น — ต้องมาก่อน express.json (ดู routes/line.js)
+app.use("/api/line/webhook", express.raw({ type: () => true, limit: "1mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 

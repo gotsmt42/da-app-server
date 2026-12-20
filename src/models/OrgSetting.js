@@ -93,6 +93,8 @@ const orgSettingSchema = new mongoose.Schema(
      * ⚠️ Role (Super Admin/Admin/Member) ไม่อยู่ที่นี่ — เป็นศัพท์ของระบบ เปลี่ยนชื่อไม่ได้
      */
     rankLabels: { type: mongoose.Schema.Types.Mixed, default: {} },
+    /** กฎการเตือน/ส่งต่อเรื่องค้าง (ERP เฟส 6) — รูปแบบและค่าเริ่มต้นอยู่ที่ config/notifyRules.js · ว่าง = ค่าเริ่มต้น */
+    followUpRules: { type: mongoose.Schema.Types.Mixed, default: {} },
     updatedBy: { userId: { type: String, default: "" }, name: { type: String, default: "" } },
     /**
      * ประวัติการแก้ไข — ล่าสุดอยู่หน้าสุด

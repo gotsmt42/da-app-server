@@ -10,10 +10,9 @@ const moment = require("moment");
 const Expense = require("../models/Expense");
 const NotifyLog = require("../models/NotifyLog");
 const { sendPushToUsers, sendPushToRoles } = require("./PushNotify");
-const { SUPERVISOR_ROLES, CAPABILITIES } = require("../config/roles");
+const { SUPERVISOR_ROLES, effectiveCapabilities } = require("../config/roles");
+const { getRules, loadPendingApprovals } = require("./followUp");
 const { thaiDate } = require("../utils/thaiDate");
-
-const PENDING_HOURS = 24; // ใบรออนุมัติค้างเกินเท่านี้ = หัวหน้าต้องรู้
 
 const baht = (n) => `${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString("th-TH")} บาท`;
 
@@ -65,7 +64,7 @@ async function checkAndNotifyOverdueAdvances() {
  *   รอตรวจสอบ        → แอดมินช่าง + ผู้จัดการแผนกช่าง   (นับจากเวลาส่งใบ)
  *   รออนุมัติ         → ผู้จัดการแผนกช่าง               (นับจากเวลาตรวจสอบ)
  *   รออนุมัติเบิกจ่าย  → ผู้จัดการแผนกช่าง + กรรมการผู้จัดการ (นับจากเวลาอนุมัติ)
- * ⚠️ ผู้รับอ่านจาก CAPABILITIES ของขั้นนั้น — ตรงกับคนที่กดได้จริงเสมอ
+ * ⚠️ ผู้รับอ่านจากตารางสิทธิ์ที่ใช้จริง (รวมที่ผู้ดูแลปรับเอง) — ตรงกับคนที่กดได้จริงเสมอ
  */
 const STALE_STEPS = [
   { key: "expense-pending", status: "pending", since: "submittedAt", cap: "reviewExpense", head: "📝 ใบเบิกรอตรวจสอบค้างอยู่", step: "ขั้นที่ 2/3 ตรวจสอบ (รอส่งต่อให้ผู้จัดการอนุมัติ)" },
@@ -74,7 +73,8 @@ const STALE_STEPS = [
 ];
 
 async function checkAndNotifyPendingExpenses() {
-  const cutoff = moment().subtract(PENDING_HOURS, "hours").toDate();
+  const { remind } = (await getRules()).approvals; // ตั้งได้ที่หน้า "กฎการเตือนงานค้าง"
+  const cutoff = moment().subtract(remind, "days").toDate();
   for (const s of STALE_STEPS) {
     try {
       // eslint-disable-next-line no-await-in-loop -- 3 ขั้นเท่านั้น และต้องไม่ให้ขั้นหนึ่งพังแล้วลากขั้นอื่นไปด้วย
@@ -98,9 +98,9 @@ async function checkAndNotifyPendingExpenses() {
         ctr.length ? `ค่าจ้างผู้รับเหมา ${ctr.length} ใบ (สุทธิ ${baht(sum(ctr, "difference"))})` : "",
       ].filter(Boolean).join(" · ");
       // eslint-disable-next-line no-await-in-loop
-      await sendPushToRoles(CAPABILITIES[s.cap] || [], {
+      await sendPushToRoles(effectiveCapabilities()[s.cap] || [], {
         title: s.head,
-        body: `${parts}\n${s.step} · ค้างเกิน ${PENDING_HOURS} ชั่วโมง — กรุณาดำเนินการ`,
+        body: `${parts}\n${s.step} · ค้างเกิน ${remind} วัน — กรุณาดำเนินการ`,
         url: "/expenses/approvals",
         tag: s.key,
         renotify: true,
@@ -111,4 +111,36 @@ async function checkAndNotifyPendingExpenses() {
   }
 }
 
-module.exports = { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses, PENDING_HOURS };
+/**
+ * ✅ (21 ธ.ค. 2569 ERP เฟส 6) ใบขอซื้อ · ใบขอ OT · ใบลา · ใบเบิกของ ที่รออนุมัติค้างเกินกำหนด
+ *    เดิมมีเฉพาะใบเบิก — ใบอื่นเด้งครั้งเดียวตอนส่ง ถ้าพลาดไปก็ค้างเงียบ · รวมเป็นข้อความเดียวต่อคนต่อวัน
+ */
+async function checkAndNotifyPendingDocs() {
+  try {
+    const { remind } = (await getRules()).approvals;
+    const rows = await loadPendingApprovals(remind, ["purchase", "ot", "leave", "stock"]);
+    const byUser = new Map();
+    rows.forEach((r) => r.who.forEach((w) => {
+      if (!byUser.has(w.id)) byUser.set(w.id, []);
+      byUser.get(w.id).push(r);
+    }));
+    for (const [uid, list] of byUser) {
+      if (!(await NotifyLog.claimOncePerDay("pending-docs", "mine", uid))) continue;
+      const kinds = [...new Set(list.map((r) => r.label))];
+      const lines = kinds.map((k) => {
+        const of = list.filter((r) => r.label === k);
+        return `• ${k} ${of.length} ใบ นานสุด ${Math.max(...of.map((r) => r.days))} วัน`;
+      });
+      await sendPushToUsers(uid, {
+        title: `⏳ เอกสารรอคุณดำเนินการ ${list.length} ใบ`,
+        body: lines.join("\n"),
+        url: list.length === 1 ? list[0].url : kinds.length === 1 ? list[0].list : "/tasks",
+        tag: "pending-docs", kind: "reminder", renotify: true,
+      });
+    }
+  } catch (err) {
+    console.error("❌ ตรวจเอกสารรออนุมัติค้างไม่สำเร็จ:", err);
+  }
+}
+
+module.exports = { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses, checkAndNotifyPendingDocs };

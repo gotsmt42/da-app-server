@@ -8,6 +8,10 @@ const Notification = require("../models/Notification");
 const { sendPushToUsers } = require("../services/PushNotify");
 const { publish } = require("../services/realtime");
 const { isValidObjectId } = require("mongoose");
+const NotifyPref = require("../models/NotifyPref");
+const Line = require("../services/LineNotify");
+const { CATEGORIES, CATEGORY_KEYS, HHMM } = require("../config/notifyRules");
+const { can } = require("../config/roles");
 
 // ✅ ให้ frontend ดึง public key ไปใช้ตอน subscribe (ไม่ต้อง hardcode ซ้ำสองที่)
 router.get("/vapid-public-key", (req, res) => {
@@ -139,6 +143,49 @@ router.delete("/inbox/read", verifyToken, async (req, res) => {
   } catch (err) {
     console.error("❌ ล้างการแจ้งเตือนไม่สำเร็จ:", err);
     res.status(500).json({ message: "ล้างไม่สำเร็จ" });
+  }
+});
+
+// ══ การแจ้งเตือนของฉัน (ERP เฟส 6) ═══════════════════════════════════════════
+const prefShape = (p, user) => ({
+  categories: CATEGORIES.filter((c) => !c.cap || can(user, c.cap)).map(({ key, label, desc }) => ({ key, label, desc, on: !(p?.muted || []).includes(key) })),
+  quiet: { on: Boolean(p?.quiet?.on), from: p?.quiet?.from || "20:00", to: p?.quiet?.to || "07:00" },
+  // 🔒 ไม่ส่งรหัสบัญชี LINE ออกไป — หน้าจอใช้แค่ชื่อกับสถานะ
+  line: { available: Line.configured(), linked: Boolean(p?.line?.id), name: p?.line?.name || "", linkedAt: p?.line?.id ? p.line.linkedAt : null, on: p?.line?.on !== false },
+});
+
+router.get("/prefs", verifyToken, async (req, res) => {
+  try {
+    res.json(prefShape(await NotifyPref.findOne({ userId: String(req.userId) }).lean(), req.user));
+  } catch (err) {
+    console.error("❌ ดึงการตั้งค่าแจ้งเตือนไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ดึงการตั้งค่าไม่สำเร็จ" });
+  }
+});
+
+/** แก้เฉพาะช่องที่ส่งมา: { muted: [], quiet: { on, from, to }, lineOn } */
+router.put("/prefs", verifyToken, async (req, res) => {
+  try {
+    const { muted, quiet, lineOn } = req.body || {};
+    const set = {};
+    if (muted !== undefined) {
+      if (!Array.isArray(muted)) return res.status(400).json({ message: "ข้อมูลไม่ถูกต้อง" });
+      set.muted = [...new Set(muted.map(String))].filter((k) => CATEGORY_KEYS.includes(k));
+    }
+    if (quiet !== undefined) {
+      const from = String(quiet?.from || "");
+      const to = String(quiet?.to || "");
+      if (!HHMM.test(from) || !HHMM.test(to)) return res.status(400).json({ message: "เวลาไม่ถูกต้อง" });
+      if (quiet.on && from === to) return res.status(400).json({ message: "เวลาเริ่มและสิ้นสุดต้องไม่เท่ากัน" });
+      set.quiet = { on: Boolean(quiet.on), from, to };
+    }
+    if (lineOn !== undefined) set["line.on"] = Boolean(lineOn);
+    if (!Object.keys(set).length) return res.status(400).json({ message: "ไม่มีข้อมูลที่จะบันทึก" });
+    const saved = await NotifyPref.findOneAndUpdate({ userId: String(req.userId) }, { $set: set }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+    res.json(prefShape(saved, req.user));
+  } catch (err) {
+    console.error("❌ บันทึกการตั้งค่าแจ้งเตือนไม่สำเร็จ:", err);
+    res.status(500).json({ message: "บันทึกไม่สำเร็จ" });
   }
 });
 

@@ -6,6 +6,9 @@ const Notification = require("../models/Notification");
 const { publish } = require("./realtime");
 const { sendNativeToUsers } = require("./NativePush");
 const { rankFilter, departmentOf } = require("../config/roles");
+const NotifyPref = require("../models/NotifyPref");
+const { categoryOf, inQuietHours } = require("../config/notifyRules");
+const { sendToPrefs } = require("./LineNotify");
 
 webpush.setVapidDetails(
   process.env.VAPID_SUBJECT,
@@ -97,22 +100,51 @@ function tidyPayload(payload = {}) {
   return { ...payload, title, body };
 }
 
+/**
+ * ใครให้เด้งบ้าง ตามที่แต่ละคนตั้งไว้ (ERP เฟส 6) — หมวดที่ปิด / ช่วงห้ามรบกวน = เก็บลงกระดิ่งอย่างเดียว
+ * ⚠️ อ่านการตั้งค่าไม่ได้ = ส่งตามปกติ (ได้รับเกินดีกว่าเงียบหาย) · ข้อความทดสอบ (inbox: false) ไม่ผ่านตัวกรอง
+ */
+async function audienceOf(ids, payload) {
+  if (payload.inbox === false) return { pushIds: ids, prefs: [] };
+  try {
+    const prefs = await NotifyPref.find({ userId: { $in: ids } }).lean();
+    const category = categoryOf(payload);
+    const silent = new Set(prefs.filter((p) => (category && (p.muted || []).includes(category)) || inQuietHours(p.quiet)).map((p) => p.userId));
+    return { pushIds: ids.filter((id) => !silent.has(id)), prefs: prefs.filter((p) => !silent.has(p.userId)) };
+  } catch (err) {
+    console.error("❌ อ่านการตั้งค่าแจ้งเตือนไม่สำเร็จ:", err.message);
+    return { pushIds: ids, prefs: [] };
+  }
+}
+
+/** ข้อความของ LINE: ข้อความเต็มที่เตรียมไว้ (lineText) หรือหัวเรื่อง + รายละเอียด + ลิงก์เปิดในแอป */
+function lineTextOf(payload) {
+  const base = String(process.env.APP_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  const link = base && String(payload.url || "").startsWith("/") ? `\n${base}${payload.url}` : "";
+  return `${payload.lineText || [payload.title, payload.body].filter(Boolean).join("\n")}${link}`;
+}
+
+/** payload.urgent = เรื่องเร่งด่วน → ส่งทาง LINE ด้วย (เฉพาะคนที่ผูก LINE ไว้ · มีเพดานโควตาฟรี ดู LineNotify.js) */
 async function sendPushToUsers(userIds, rawPayload) {
   const ids = [...new Set((Array.isArray(userIds) ? userIds : [userIds]).filter(Boolean).map(String))];
   if (ids.length === 0) return;
   const payload = tidyPayload(rawPayload);
 
   const inbox = await saveToInbox(ids, payload);
-  const subs = await PushSubscription.find({ userId: { $in: ids } });
+  const { pushIds, prefs } = await audienceOf(ids, payload);
+  const line = payload.urgent
+    ? sendToPrefs(prefs, lineTextOf(payload)).catch((err) => console.error("❌ ส่ง LINE ไม่สำเร็จ:", err.message))
+    : null;
+  const subs = pushIds.length ? await PushSubscription.find({ userId: { $in: pushIds } }) : [];
   const options = deliveryOptions(payload);
-  const { inbox: _skip, ...rest } = payload;
+  const { inbox: _skip, urgent: _urgent, lineText: _lineText, ...rest } = payload;
   const bodyFor = (userId) => {
     const meta = inbox.get(userId) || {};
     return JSON.stringify({ ...rest, ...(meta.nid ? { nid: meta.nid } : {}), ...(meta.unread !== undefined ? { badge: meta.unread } : {}) });
   };
 
   // ✅ แอปมือถือ (Android/iPhone) — ผ่าน Firebase · ข้อความ/ลิงก์/badge ชุดเดียวกับ Web Push · ไม่ตั้งค่า Firebase = ข้าม
-  const native = sendNativeToUsers(ids, rest, {
+  const native = sendNativeToUsers(pushIds, rest, {
     ttlSec: options.TTL,
     collapse: options.topic || "",
     metaFor: (userId) => inbox.get(userId),
@@ -136,6 +168,7 @@ async function sendPushToUsers(userIds, rawPayload) {
     })
   );
   await native;
+  await line;
 }
 
 // ✅ ส่ง push ให้ทุกคนที่มี Rank (ตำแหน่งในองค์กร) อยู่ในรายการที่ระบุ (เช่น แจ้งแอดมิน/ผู้จัดการตอนช่างขอปิดงาน)
