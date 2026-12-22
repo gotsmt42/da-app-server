@@ -413,7 +413,7 @@ module.exports = (router) => {
       const {
         contractNo, quotationNo, contractStart, contractEnd, visitCount, intervalMonths, contractYears, estimatedDaysPerVisit, jobValue, commission, province, city,
         team, resPerson, responsiblePerson, responsiblePersonId, departmentTag, statusNote, remark, contactName, contactTel,
-        planFirstMonth, planMonths, renewDeclined, renewDeclinedReason,
+        planFirstMonth, planMonths, renewDeclined, renewDeclinedReason, renewedToGroupId,
       } = req.body;
 
       // ✅ (26 พ.ย. 2569) เดือนเข้าครั้งที่ 1 ของแผนงาน — "YYYY-MM" หรือ "" (ล้าง)
@@ -525,6 +525,16 @@ module.exports = (router) => {
         if (!update.renewDeclined) update.renewDeclinedReason = "";
       }
       if (renewDeclinedReason !== undefined && update.renewDeclined !== false) update.renewDeclinedReason = String(renewDeclinedReason || "").trim().slice(0, 300);
+      // 🔗 (22 ธ.ค. 2569) ผูกกับสัญญาฉบับใหม่ — "" = ยกเลิกการผูก · ต้องเป็นสัญญาอื่นที่มีอยู่จริง
+      if (renewedToGroupId !== undefined) {
+        const to = String(renewedToGroupId || "").trim();
+        if (to) {
+          if (to === String(contractGroupId)) return res.status(400).json({ message: "ผูกสัญญากับตัวเองไม่ได้" });
+          const target = await CalendarEvent.findOne({ contractGroupId: to }).select("contractNo").lean();
+          if (!target) return res.status(400).json({ message: "ไม่พบสัญญาฉบับใหม่ที่เลือก" });
+        }
+        update.renewedToGroupId = to;
+      }
       // ✅ หมายเหตุทั่วไป — ข้อความอิสระ ตัดช่องว่างหัวท้ายให้ (ช่องที่มีแต่ช่องว่าง = ตั้งใจล้างทิ้ง)
       if (remark !== undefined) update.remark = String(remark || "").trim();
       // ✅ ผู้ติดต่อหน้างาน — ระดับสัญญา (ทุกครั้งของสัญญาเดียวกันติดต่อคนเดียวกันเป็นปกติ)
@@ -542,6 +552,13 @@ module.exports = (router) => {
       // ⚠️ ต้องเทียบค่า "ก่อน" อัปเดตเท่านั้น — อ่านหลัง updateMany จะได้ค่าใหม่ทั้งคู่แล้วเทียบไม่เจอ
       // อะไรเลย เอกสารตัวแทนใช้ events[0] ได้เพราะทุกครั้งในสัญญาถือค่าฟิลด์สัญญาชุดเดียวกันเสมอ
       const changes = diffContractFields(events[0], update);
+      // 🔗 ประวัติการผูกฉบับใหม่ — แสดงเลขที่สัญญา ไม่ใช่รหัสกลุ่มที่คนอ่านไม่ออก
+      const linkChange = changes.find((c) => c.field === "renewedToGroupId");
+      if (linkChange) {
+        const noOf = async (gid) => (gid ? (await CalendarEvent.findOne({ contractGroupId: gid }).select("contractNo").lean())?.contractNo || "ฉบับใหม่" : "—");
+        linkChange.from = await noOf(events[0]?.renewedToGroupId);
+        linkChange.to = await noOf(update.renewedToGroupId);
+      }
       const logEntry = changes.length > 0
         ? {
           action: "contract_updated",

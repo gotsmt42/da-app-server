@@ -106,6 +106,7 @@ const CONTRACT_FIELD_LABELS = {
   statusNote: "หมายเหตุสถานะสัญญา",
   renewDeclined: "ลูกค้าไม่ต่อสัญญา",
   renewDeclinedReason: "เหตุผลที่ไม่ต่อสัญญา",
+  renewedToGroupId: "ผูกกับสัญญาฉบับใหม่",
   remark: "หมายเหตุ",
   contactName: "ผู้ติดต่อหน้างาน",
   contactTel: "เบอร์ผู้ติดต่อ",

@@ -409,13 +409,20 @@ function expiryPayload(kind, list, personal) {
  * ⚠️ เกณฑ์ต้องตรงกับ renewalMap ใน da-app/src/shared/utils/contractOverdue.js (แถบ "หมดอายุ · รอต่อสัญญา" ใช้ตัวนั้น)
  */
 async function renewedGroups() {
-  const norm = (v) => String(v || "").trim().toLowerCase();
-  const rows = await CalendarEvent.find({ contractGroupId: { $exists: true, $nin: [null, ""] }, contractStart: { $ne: null } })
-    .select("contractGroupId company site title system contractStart")
+  // 🔗 (22 ธ.ค. 2569) ไม่สนช่องว่างกลางคำ ("ดี โอเรียนท์" = "ดีโอเรียนท์") · ผูกด้วยมือ (renewedToGroupId) = ต่อแล้ว
+  const norm = (v) => String(v || "").toLowerCase().replace(/\s+/g, "");
+  const rows = await CalendarEvent.find({ contractGroupId: { $exists: true, $nin: [null, ""] } })
+    .select("contractGroupId company site title system contractStart renewedToGroupId")
     .lean();
+  const groupIds = new Set(rows.map((e) => String(e.contractGroupId)));
+  const renewed = new Set();
+  rows.forEach((e) => {
+    const to = String(e.renewedToGroupId || "");
+    if (to && to !== String(e.contractGroupId) && groupIds.has(to)) renewed.add(e.contractGroupId);
+  });
   const startOf = new Map(); // groupId → { key, start }
   rows.forEach((e) => {
-    if (startOf.has(e.contractGroupId)) return;
+    if (!e.contractStart || startOf.has(e.contractGroupId)) return;
     const start = moment(e.contractStart).utcOffset(7 * 60).startOf("day");
     if (!start.isValid()) return;
     startOf.set(e.contractGroupId, { key: [e.company, e.site, e.title, e.system].map(norm).join("|"), start });
@@ -425,7 +432,6 @@ async function renewedGroups() {
     if (!startsByKey.has(key)) startsByKey.set(key, []);
     startsByKey.get(key).push(start);
   });
-  const renewed = new Set();
   startOf.forEach(({ key, start }, gid) => {
     if ((startsByKey.get(key) || []).some((s) => s.isAfter(start, "day"))) renewed.add(gid);
   });

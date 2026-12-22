@@ -47,6 +47,9 @@ const eventSchema = new mongoose.Schema(
     renewDeclined: { type: Boolean },
     renewDeclinedReason: { type: String },
     renewDeclinedAt: { type: Date },
+    // 🔗 (22 ธ.ค. 2569) ผูกกับสัญญาฉบับใหม่ด้วยมือ = contractGroupId ของฉบับใหม่ — ใช้เมื่อออกสัญญาใหม่โดยไม่ได้กด "ต่อสัญญา"
+    //    (ชื่อโครงการ/บริษัทอาจสะกดต่างจากเดิม จับคู่อัตโนมัติไม่เจอ) · ดู renewalMap (da-app) / renewedGroups (OverdueReminder)
+    renewedToGroupId: { type: String },
 
     /**
      * หมายเหตุทั่วไปของสัญญา/งาน — ข้อความอิสระที่คนทำงานจดไว้เอง เช่น "ลูกค้าขอเลื่อนรอบ 2 ไปหลังสงกรานต์"
