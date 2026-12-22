@@ -41,6 +41,8 @@ const issuedDocumentSchema = new mongoose.Schema(
     // งานที่เอกสารใบนี้ผูกอยู่ — ใช้กดข้ามไปดูงานต้นทางได้จากหน้าทะเบียน
     eventId: { type: mongoose.Schema.Types.ObjectId, ref: "Events", default: null },
     contractNo: { type: String, default: "" },
+    // 📜 (22 ธ.ค. 2569) เอกสารสัญญา (docType "contract") ผูกกับ "ทั้งสัญญา" ไม่ใช่งานครั้งใดครั้งหนึ่ง — หนึ่งสัญญามีฉบับที่ใช้อยู่ได้ฉบับเดียว
+    contractGroupId: { type: String, default: "", index: true },
 
     status: { type: String, enum: DOC_STATUSES, default: "issued", index: true },
     // บันทึกเพิ่มเติมของแต่ละใบ (เช่น "ส่งทางอีเมลแล้ว 12/8", "ลูกค้าขอแก้วันที่")
@@ -97,6 +99,18 @@ IssuedDocument.activeFor = async function activeFor(eventId, docType) {
   return IssuedDocument.findOne({ eventId, docType, status: { $ne: "cancelled" } })
     .sort({ issuedAt: -1, createdAt: -1 })
     .select("docType docNumber issuedAt status issuedBy issuedByName site subject formSnapshot eventId customerCompany revisionNo revisedAt revisedByName supersedes supersedesNumber")
+    .lean();
+};
+/**
+ * 📜 (22 ธ.ค. 2569 ผู้ใช้: "ออกแล้วไม่ให้ออกซ้ำกันเลขพลาด ให้แก้ไขแทน") ฉบับที่ยังใช้อยู่ของสัญญานี้ (ไม่นับที่ยกเลิก)
+ * @returns {Promise<object|null>}
+ */
+// docType: "contract" (เอกสารสัญญา) · "scope" (Scope of Work แนบสัญญา) — ชนิดละฉบับต่อสัญญา
+IssuedDocument.activeForContract = async function activeForContract(contractGroupId, docType = "contract") {
+  const gid = String(contractGroupId || "").trim();
+  if (!gid) return null;
+  return IssuedDocument.findOne({ docType, contractGroupId: gid, status: { $ne: "cancelled" } })
+    .sort({ issuedAt: -1, createdAt: -1 })
     .lean();
 };
 module.exports = IssuedDocument;

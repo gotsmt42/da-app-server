@@ -7,12 +7,37 @@ const verifyToken = require("../middleware/auth");
 const { can } = require("../config/roles");
 
 const DOC_STATUSES = ["issued", "sent", "acknowledged", "cancelled"];
-const DOC_TYPES = ["notice", "delivery"];
+const DOC_TYPES = ["notice", "delivery", "contract", "scope"];
+// 📜 เอกสารที่ผูกกับ "สัญญา" (ไม่ใช่งานครั้งเดียว): สัญญา + Scope of Work — ชนิดละฉบับต่อสัญญา · เลขที่ = เลขที่สัญญา
+const CONTRACT_DOC_TYPES = ["contract", "scope"];
+const CONTRACT_DOC_LABEL = { contract: "เอกสารสัญญา", scope: "Scope of Work" };
 // ✅ (10 ธ.ค. 2569 เฟส 3) เอกสารการเงินที่ออกจากระบบ — ออก/ยกเลิกผ่าน routes/financeDocs.js เท่านั้น (ผูกกับบิล/การรับเงิน)
 //    ทะเบียนนี้แสดง/ค้นหาได้ แต่ห้ามสร้าง แก้ หรือยกเลิกตรงนี้ ไม่งั้นบิลกับเอกสารจะไม่ตรงกัน
 const FINANCE_TYPES = ["invoice", "tax_invoice", "receipt"];
 
 const isAdminOrManager = (req) => can(req.user, "editDocuments");
+
+/**
+ * 📜 (22 ธ.ค. 2569 ผู้ใช้: "ออกแล้วไม่ให้ออกซ้ำกันเลขพลาด ให้แก้ไขแทน ... ให้มีสัญลักษณ์บอกให้ชัดเจนว่าสัญญาไหนออกเอกสารไปแล้ว")
+ * เอกสารสัญญา (docType "contract") — เลขที่เอกสาร = เลขที่สัญญาในระบบ (ไม่ใช้เลขเดินของ DocCounter)
+ *   • หนึ่งสัญญามีฉบับที่ใช้อยู่ได้ฉบับเดียว (activeForContract) · ออกแล้ว = แก้ไขฉบับเดิม (PUT /:id/revise เก็บฉบับก่อนแก้ไว้)
+ *   • ห้ามออกใหม่แทน (replaceId) — เลขที่สัญญาเป็นของสัญญานั้น ออกใหม่ก็ได้เลขเดิม จะมีสองฉบับเลขเดียวกันในทะเบียน
+ *   • เลขที่ต้องไม่ซ้ำกับสัญญาอื่น (ทั้งในทะเบียนและในข้อมูลงาน) และต้องตรงกับเลขที่สัญญาของสัญญานั้น
+ *   • สิทธิ์ = แก้ไขสัญญาได้ (editContracts) · บันทึกลงประวัติของสัญญาทุกครั้ง
+ */
+const canContractDoc = (req) => can(req.user, "editContracts") || isAdminOrManager(req);
+const escRe = (v) => String(v || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const actorOf = (req) => [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "";
+const logToContract = async (req, contractGroupId, detail) => {
+  try {
+    const CalendarEvent = require("../models/Events");
+    await CalendarEvent.updateMany({ contractGroupId }, { $push: { activityLog: {
+      action: "contract_doc", detail, userId: String(req.user?._id || req.userId || ""), userName: req.user?.username || actorOf(req) || "ไม่ทราบชื่อ", timestamp: new Date(),
+    } } });
+  } catch (err) {
+    console.error("⚠️ บันทึกประวัติเอกสารสัญญาไม่สำเร็จ:", err?.message);
+  }
+};
 
 /**
  * ✅ (26 พ.ย. 2569 ผู้ใช้: "ทำให้สามารถติดตามแผนงานทั้งปีที่ส่งไปแล้ว มีการลงตามนี้จริงไหม")
@@ -149,6 +174,50 @@ router.post("/event-flags", verifyToken, async (req, res) => {
   }
 });
 
+// GET /api/issued-documents/contract-flags — 📜 สัญญาไหนออกเอกสารแล้ว (หน้าภาพรวมงานโชว์ป้าย "ออกสัญญาแล้ว")
+//    ตอบเฉพาะข้อมูลสั้น ไม่ส่ง formSnapshot (ทั้งตารางเป็นร้อยสัญญา)
+//    docType ในแต่ละแถว: contract (สัญญา) / scope (Scope of Work)
+router.get("/contract-flags", verifyToken, async (req, res) => {
+  try {
+    const items = await IssuedDocument.find({ docType: { $in: CONTRACT_DOC_TYPES }, status: { $ne: "cancelled" }, contractGroupId: { $nin: [null, ""] } })
+      .sort({ issuedAt: -1 })
+      .select("_id docType contractGroupId docNumber issuedAt issuedByName revisionNo revisedAt revisedByName status formSnapshot.isDraft")
+      .limit(5000)
+      .lean();
+    // isDraft = ร่างส่งลูกค้าตรวจ (ป้าย "ร่างสัญญา") · ไม่ส่ง formSnapshot ทั้งก้อน
+    res.json({ items: items.map(({ formSnapshot, ...d }) => ({ ...d, isDraft: d.docType === "contract" && String(formSnapshot?.isDraft ?? "1") !== "0" })) });
+  } catch (err) {
+    console.error("❌ ตรวจเอกสารสัญญาไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ตรวจเอกสารสัญญาไม่สำเร็จ" });
+  }
+});
+
+// GET /api/issued-documents/by-contract/:contractGroupId?prev=<gid ฉบับก่อน>&site=<ชื่อโครงการ>
+//    sameSite = ฉบับล่าสุดของสัญญาอื่นในโครงการเดียวกัน (เช่น Fire Alarm กับ GAS ของโครงการเดียวกัน) — เติมผู้ว่าจ้าง/ผู้ลงนามให้
+// 📜 กล่องออกสัญญา: ฉบับที่ใช้อยู่ของสัญญานี้ · ฉบับของสัญญาก่อนหน้า (ต่อสัญญา = ใช้ผู้ลงนาม/เงื่อนไขเดิม)
+//    · ฉบับล่าสุดของบริษัท (ผู้ลงนาม/พยานฝั่งเรา)
+//    ?docType=scope → ของ Scope of Work + contractDoc = เอกสารสัญญาของสัญญานี้ (ใช้ข้อมูลเดียวกัน ไม่ให้ขัดกัน)
+router.get("/by-contract/:contractGroupId", verifyToken, async (req, res) => {
+  try {
+    const gid = String(req.params.contractGroupId || "");
+    const prevGid = String(req.query.prev || "");
+    const site = String(req.query.site || "").trim().slice(0, 200);
+    const docType = CONTRACT_DOC_TYPES.includes(String(req.query.docType || "")) ? String(req.query.docType) : "contract";
+    const [doc, prev, latest, sameSite, contractDoc] = await Promise.all([
+      IssuedDocument.activeForContract(gid, docType),
+      prevGid && prevGid !== gid ? IssuedDocument.activeForContract(prevGid, docType) : null,
+      IssuedDocument.findOne({ docType, status: { $ne: "cancelled" } }).sort({ issuedAt: -1, createdAt: -1 }).select("formSnapshot").lean(),
+      site ? IssuedDocument.findOne({ docType, status: { $ne: "cancelled" }, contractGroupId: { $ne: gid }, site: { $regex: `^\\s*${escRe(site)}\\s*$`, $options: "i" } })
+        .sort({ issuedAt: -1, createdAt: -1 }).select("formSnapshot").lean() : null,
+      docType === "contract" ? null : IssuedDocument.activeForContract(gid, "contract"),
+    ]);
+    res.json({ doc, prev, latest, sameSite, contractDoc });
+  } catch (err) {
+    console.error("❌ ตรวจเอกสารสัญญาไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ตรวจเอกสารสัญญาไม่สำเร็จ" });
+  }
+});
+
 // GET /api/issued-documents/by-event/:eventId?docType=notice
 // ✅ ใบที่ยังใช้อยู่ของงานนี้ — กล่องออกเอกสารใช้ตรวจ "ออกไปแล้วหรือยัง" ก่อนให้ออก (ห้ามออกซ้ำ)
 router.get("/by-event/:eventId", verifyToken, async (req, res) => {
@@ -181,6 +250,37 @@ router.post("/", verifyToken, async (req, res) => {
      * ✅ (25 พ.ย. 2569) ออกใบใหม่แทนใบเดิม — replaceId = ใบที่ใช้อยู่ของงานนี้ · ใบเดิมถูกยกเลิกให้อัตโนมัติหลังออกใบใหม่สำเร็จ
      * ⚠️ สิทธิ์เดียวกับการแก้ทะเบียน: แอดมิน/ผู้จัดการ (editDocuments) หรือคนที่ออกใบเดิม
      */
+    // 📜 เอกสารสัญญา — ตรวจแยก (ไม่มีออกใหม่แทน · เลขที่ = เลขที่สัญญา · ฉบับเดียวต่อสัญญา)
+    let contractGid = "";
+    const isContractDoc = CONTRACT_DOC_TYPES.includes(b.docType);
+    const docLabel = CONTRACT_DOC_LABEL[b.docType] || "เอกสาร";
+    if (isContractDoc) {
+      if (!canContractDoc(req)) return res.status(403).json({ message: `ออก${docLabel}ได้เฉพาะผู้มีสิทธิ์แก้ไขสัญญา` });
+      if (b.replaceId) return res.status(400).json({ message: `${docLabel}ที่ออกแล้วใช้ “แก้ไขฉบับเดิม” เท่านั้น` });
+      contractGid = String(b.contractGroupId || "").trim();
+      if (!contractGid) return res.status(400).json({ message: "ไม่ระบุสัญญา" });
+      const no = String(b.docNumber).trim();
+      const CalendarEvent = require("../models/Events");
+      const head = await CalendarEvent.findOne({ contractGroupId: contractGid }).select("_id contractNo site company").lean();
+      if (!head) return res.status(404).json({ message: "ไม่พบสัญญานี้" });
+      const current = await IssuedDocument.activeForContract(contractGid, b.docType);
+      if (current) {
+        return res.status(409).json({ message: `สัญญานี้ออก${docLabel}แล้ว (เลขที่ ${current.docNumber}) — ใช้ “แก้ไขฉบับเดิม” แทน`, doc: current });
+      }
+      if (String(head.contractNo || "").trim() && String(head.contractNo).trim().toLowerCase() !== no.toLowerCase()) {
+        return res.status(409).json({ message: `เลขที่ในเอกสาร (${no}) ไม่ตรงกับเลขที่สัญญาในระบบ (${head.contractNo}) — แก้เลขที่สัญญาก่อน` });
+      }
+      const re = { $regex: `^\\s*${escRe(no)}\\s*$`, $options: "i" };
+      const [dupDoc, dupEvent] = await Promise.all([
+        IssuedDocument.findOne({ docType: { $in: CONTRACT_DOC_TYPES }, status: { $ne: "cancelled" }, docNumber: re, contractGroupId: { $ne: contractGid } }).select("docNumber site").lean(),
+        CalendarEvent.findOne({ contractNo: re, contractGroupId: { $nin: [null, "", contractGid] }, quoteOnly: { $ne: true }, cancelledAt: null }).select("site company").lean(),
+      ]);
+      const dup = dupDoc || dupEvent;
+      if (dup) return res.status(409).json({ message: `เลขที่สัญญา “${no}” ถูกใช้แล้วกับ ${dup.site || dup.company || "สัญญาอื่น"} — ใช้เลขอื่น` });
+      // สัญญาที่ยังไม่มีเลข — ใส่เลขที่ออกเอกสารให้ทุกครั้งของสัญญา (ข้อมูลงานกับเอกสารตรงกันเสมอ)
+      if (!String(head.contractNo || "").trim()) await CalendarEvent.updateMany({ contractGroupId: contractGid }, { $set: { contractNo: no } });
+      b.eventId = b.eventId || head._id;
+    }
     let replaced = null;
     if (b.replaceId) {
       replaced = await IssuedDocument.findById(b.replaceId);
@@ -192,7 +292,7 @@ router.post("/", verifyToken, async (req, res) => {
       if (!isAdminOrManager(req) && !owner) return res.status(403).json({ message: "ออกใหม่แทนได้เฉพาะผู้ออกใบเดิม หรือผู้มีสิทธิ์แก้เอกสาร" });
     }
     // ✅ ห้ามออกซ้ำ — งานเดียวกันมีใบชนิดเดียวกันที่ยังใช้อยู่ได้ใบเดียว (ดู IssuedDocument.activeFor) · ยกเว้นใบที่กำลังถูกแทน
-    const existing = await IssuedDocument.activeFor(b.eventId, b.docType);
+    const existing = isContractDoc ? null : await IssuedDocument.activeFor(b.eventId, b.docType);
     if (existing && (!replaced || String(existing._id) !== String(replaced._id))) {
       return res.status(409).json({
         message: `งานนี้ออกเอกสารนี้ไปแล้ว (เลขที่ ${existing.docNumber}) — ถ้าต้องออกใหม่ ให้ยกเลิกใบเดิมในทะเบียนเอกสารก่อน`,
@@ -212,7 +312,8 @@ router.post("/", verifyToken, async (req, res) => {
       signerName: b.signerName || "",
       eventId: b.eventId || null,
       contractNo: b.contractNo || "",
-      formSnapshot: b.formSnapshot || {},
+      contractGroupId: contractGid,
+      formSnapshot: contractGid ? { ...(b.formSnapshot || {}), contractNo: String(b.docNumber).trim(), contractGroupId: contractGid } : (b.formSnapshot || {}),
       // ⚠️ ผู้ออกเอกสารอ่านจาก token เท่านั้น ไม่รับจาก body — ไม่งั้นใครก็ส่งชื่อคนอื่นมาสวมได้
       issuedBy: req.user?._id || null,
       issuedByName: [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "",
@@ -229,6 +330,7 @@ router.post("/", verifyToken, async (req, res) => {
       if (String(replaced.formSnapshot?.contractGroupId || "") !== String(doc.formSnapshot?.contractGroupId || "")) await syncPlanSent(replaced);
     }
     await syncPlanSent(doc, { removeIds: replaced ? [replaced._id] : [] });
+    if (contractGid) await logToContract(req, contractGid, `ออก${docLabel} เลขที่ ${doc.docNumber}`);
 
     res.status(201).json(doc);
   } catch (err) {
@@ -250,7 +352,9 @@ router.put("/:id/revise", verifyToken, async (req, res) => {
     // ⚠️ ใบแจ้งหนี้/ใบกำกับภาษี/ใบเสร็จ แก้ย้อนหลังไม่ได้ (หลักฐานทางบัญชี) — ยกเลิกแล้วออกใหม่แทน
     if (FINANCE_TYPES.includes(target.docType)) return res.status(409).json({ message: "เอกสารการเงินแก้ไขย้อนหลังไม่ได้ — ยกเลิกแล้วออกใบใหม่แทน" });
     const isOwner = String(target.issuedBy || "") === String(req.user?._id || "");
-    if (!isAdminOrManager(req) && !isOwner) return res.status(403).json({ message: "แก้ไขได้เฉพาะเอกสารที่คุณเป็นผู้ออก หรือผู้มีสิทธิ์แก้เอกสาร" });
+    const isContract = CONTRACT_DOC_TYPES.includes(target.docType);
+    const docLabel = CONTRACT_DOC_LABEL[target.docType] || "เอกสาร";
+    if (isContract ? !canContractDoc(req) : (!isAdminOrManager(req) && !isOwner)) return res.status(403).json({ message: isContract ? `แก้ไข${docLabel}ได้เฉพาะผู้มีสิทธิ์แก้ไขสัญญา` : "แก้ไขได้เฉพาะเอกสารที่คุณเป็นผู้ออก หรือผู้มีสิทธิ์แก้เอกสาร" });
     const b = req.body || {};
     if (!b.formSnapshot || typeof b.formSnapshot !== "object") return res.status(400).json({ message: "ไม่มีข้อมูลเอกสารที่แก้ไข" });
     const who = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "";
@@ -260,7 +364,9 @@ router.put("/:id/revise", verifyToken, async (req, res) => {
     target.revisionNo = (target.revisionNo || 0) + 1;
     target.revisedAt = new Date();
     target.revisedByName = who;
-    target.formSnapshot = { ...b.formSnapshot, docNumber: target.docNumber };
+    target.formSnapshot = isContract
+      ? { ...b.formSnapshot, contractNo: target.docNumber, contractGroupId: target.contractGroupId }
+      : { ...b.formSnapshot, docNumber: target.docNumber };
     target.markModified("formSnapshot");
     if (b.issuedAt) target.issuedAt = new Date(b.issuedAt);
     ["subject", "site", "customerCompany", "workLabel", "roundLabel", "signerName"].forEach((k) => {
@@ -268,6 +374,10 @@ router.put("/:id/revise", verifyToken, async (req, res) => {
     });
     await target.save();
     await syncPlanSent(target);
+    if (isContract && target.contractGroupId) {
+      const note = String(b.note || "").trim().slice(0, 200);
+      await logToContract(req, target.contractGroupId, `แก้ไข${docLabel} เลขที่ ${target.docNumber} (ครั้งที่ ${target.revisionNo})${note ? ` · ${note}` : ""}`);
+    }
     res.json(target);
   } catch (err) {
     console.error("❌ แก้ไขเอกสารไม่สำเร็จ:", err);
@@ -305,6 +415,7 @@ router.patch("/:id", verifyToken, async (req, res) => {
     const doc = await IssuedDocument.findByIdAndUpdate(req.params.id, update, { new: true });
     if (!doc) return res.status(404).json({ message: "ไม่พบเอกสารนี้ในทะเบียน" });
     if (update.status !== undefined) await syncPlanSent(doc);
+    if (CONTRACT_DOC_TYPES.includes(doc.docType) && doc.contractGroupId && update.status === "cancelled") await logToContract(req, doc.contractGroupId, `ยกเลิก${CONTRACT_DOC_LABEL[doc.docType]} เลขที่ ${doc.docNumber} (ในทะเบียนเอกสาร)`);
     res.json(doc);
   } catch (err) {
     console.error("❌ แก้ไขทะเบียนเอกสารไม่สำเร็จ:", err);
