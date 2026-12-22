@@ -500,7 +500,7 @@ module.exports = (router) => {
         req
       );
       const rows = await findEvents(query, {
-        select: "contractGroupId company site system title contractNo quotationNo contractStart contractEnd visitCount intervalMonths contractYears jobValue responsiblePerson responsiblePersonId team resPerson userId time",
+        select: "contractGroupId contractBundleId company site system title contractNo quotationNo contractStart contractEnd visitCount intervalMonths contractYears jobValue responsiblePerson responsiblePersonId team resPerson userId time",
       });
 
       // จัดกลุ่มตาม contractGroupId — เทียบตรรกะเดียวกับ contractMap ใน AddEvent.js/ContractOverview.js
@@ -525,15 +525,26 @@ module.exports = (router) => {
             jobValue: e.jobValue,
             responsiblePerson: e.responsiblePerson || e.team || "",
             responsiblePersonId: e.responsiblePersonId || e.resPerson || "",
+            contractBundleId: e.contractBundleId || "",
             usedRounds: new Set(),
           });
         }
         const c = map.get(key);
+        if (!c.contractBundleId && e.contractBundleId) c.contractBundleId = e.contractBundleId;
         // ⚠️ นับ "ครั้งที่ไม่ซ้ำกัน" ไม่ใช่จำนวน document — งานครั้งเดียวที่เข้าหลายวันมีหลาย document
         // นับตรงๆ จะเกินจริงแล้วสัญญาจะดูเหมือนเต็มทั้งที่ยังว่าง (ตรงกับ countUsedRounds ฝั่งหน้าจอ)
         if (e.time !== undefined && e.time !== null && e.time !== "") c.usedRounds.add(String(e.time));
       }
 
+      // 🧩 สัญญาหลายระบบ — บอกว่าเป็น "ระบบที่ i จาก N" (นับก่อนตัดสัญญาที่ครบแล้ว · ระบบหลัก = มีมูลค่า/สร้างก่อน)
+      const bundles = new Map();
+      map.forEach((c) => { if (c.contractBundleId) { if (!bundles.has(c.contractBundleId)) bundles.set(c.contractBundleId, []); bundles.get(c.contractBundleId).push(c); } });
+      bundles.forEach((lines, bid) => {
+        if (lines.length < 2) return;
+        const main = lines.find((c) => Number(c.jobValue) > 0) || lines.find((c) => c.key === bid) || lines[0];
+        [main, ...lines.filter((c) => c !== main).sort((a, b) => String(a.system || "").localeCompare(String(b.system || ""), "th"))]
+          .forEach((c, i, arr) => { c.bundleIndex = i + 1; c.bundleSize = arr.length; });
+      });
       const contracts = [...map.values()]
         .map((c) => {
           const used = [...c.usedRounds];
@@ -551,7 +562,10 @@ module.exports = (router) => {
         .sort(
           (a, b) =>
             (a.company || "").localeCompare(b.company || "", "th") ||
-            (a.site || "").localeCompare(b.site || "", "th")
+            (a.site || "").localeCompare(b.site || "", "th") ||
+            // ระบบในสัญญาเดียวกันอยู่ติดกัน เรียงตามลำดับระบบ
+            String(a.contractBundleId || a.key).localeCompare(String(b.contractBundleId || b.key)) ||
+            (a.bundleIndex || 0) - (b.bundleIndex || 0)
         );
 
       res.json({ contracts });

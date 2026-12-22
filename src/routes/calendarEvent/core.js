@@ -23,6 +23,7 @@ const {
   withDepartmentScope,
   MAX_VISIT_COUNT,
   isJobParticipant,
+  keepContractShell,
 } = require("./shared");
 const { thaiDate } = require("../../utils/thaiDate");
 const { roundLabelOf } = require("../../utils/contractVisits");
@@ -115,6 +116,8 @@ module.exports = (router) => {
         "resPerson",
         "teamMembers",
         "contractNo",
+        // 🧩 สัญญาหลายระบบ — ระบบนี้อยู่ในสัญญาเดียวกับระบบอื่น (ดู models/Events.js)
+        "contractBundleId",
         "quotationNo",
         "contractStart",
         "contractEnd",
@@ -187,8 +190,9 @@ module.exports = (router) => {
       let contractInherit = null;
       if (req.body.contractGroupId) {
         const sib = await CalendarEvent.findOne({ contractGroupId: req.body.contractGroupId })
-          .select("jobValueVatIncluded contractQuotationFiles").lean();
-        if (sib) contractInherit = { jobValueVatIncluded: sib.jobValueVatIncluded ?? null, contractQuotationFiles: sib.contractQuotationFiles || [] };
+          .select("jobValueVatIncluded contractQuotationFiles contractBundleId").lean();
+        // 🧩 ครั้งใหม่ของระบบในสัญญาหลายระบบ = อยู่สัญญาเดียวกันเสมอ (ไม่ต้องพึ่งหน้าจอส่ง contractBundleId มา)
+        if (sib) contractInherit = { jobValueVatIncluded: sib.jobValueVatIncluded ?? null, contractQuotationFiles: sib.contractQuotationFiles || [], ...(sib.contractBundleId ? { contractBundleId: sib.contractBundleId } : {}) };
       }
       if (!contractInherit && contractGroupId && req.body.jobValueVatIncluded !== undefined) {
         const v = req.body.jobValueVatIncluded;
@@ -1158,6 +1162,12 @@ module.exports = (router) => {
       // เปิดดูได้อย่างเดียว
       if ((existingEvent.approvalStatus || "approved") === "pending" && !isAdminOrManager) {
         return res.status(403).json({ message: "งานนี้ยังไม่ได้รับการอนุมัติ ดูข้อมูลได้อย่างเดียว แก้ไขไม่ได้จนกว่าจะอนุมัติหรือไม่อนุมัติก่อน" });
+      }
+
+      // 🛟 งานใบสุดท้ายของสัญญา → เก็บสัญญาไว้เป็น "สัญญาเปล่า" ก่อนลบ (ลบงาน ≠ ลบสัญญา · ลบสัญญาใช้ DELETE /contract/:id)
+      //    ฉบับร่างของสัญญาเอง (unscheduled) ที่ถูกลบตรงๆ = ตั้งใจลบสัญญาเปล่านั้น ไม่ต้องสร้างใหม่
+      if (existingEvent.contractGroupId && !existingEvent.unscheduled) {
+        await keepContractShell(existingEvent, existingEvent._id);
       }
 
       // Delete file from database

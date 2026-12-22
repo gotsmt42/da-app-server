@@ -61,7 +61,42 @@ async function findDuplicateContractRound(contractGroupId, time, excludeId) {
 //    • ต้องเป็นงานที่มี contractGroupId — เลขค้างในงานเดี่ยวที่ถูกแยกออกจากสัญญาไม่นับ
 //    • ไม่สนตัวพิมพ์เล็ก/ใหญ่ (fapty01-2569 = FAPTY01-2569) — ตรงกับการเช็คฝั่งหน้าจอ
 //    • คืนชื่อโครงการ/บริษัทของสัญญาที่ใช้เลขนี้อยู่ด้วย — ข้อความแจ้งบอกได้ว่าชนกับสัญญาไหน (ดู dupContractNoMessage)
-async function findDuplicateContractNo(contractNo, excludeContractGroupId) {
+// 🧩 สัญญาหลายระบบ: ทุกระบบในสัญญาเดียวกันใช้เลขที่สัญญาเดียวกันโดยตั้งใจ — ส่ง bundleId มาเพื่อไม่นับระบบพี่น้องว่าซ้ำ
+/** 🧩 contractBundleId ของสัญญา (contractGroupId) — "" = สัญญาระบบเดียว */
+async function bundleIdOfGroup(contractGroupId) {
+  const gid = String(contractGroupId || "").trim();
+  if (!gid) return "";
+  const own = await CalendarEvent.findOne({ contractGroupId: gid, contractBundleId: { $nin: [null, ""] } }).select("contractBundleId").lean();
+  return own?.contractBundleId || "";
+}
+
+/**
+ * 🛟 (22 ธ.ค. 2569 ผู้ใช้: "ลบงานที่ลงรอบที่ 1 ไป ทำไมข้อมูลสัญญาถูกลบไปด้วย")
+ *    ข้อมูลสัญญาอยู่ในงานแต่ละครั้ง — ลบ/แยกงานใบสุดท้ายของสัญญาออก สัญญาเลยหายไปทั้งใบ
+ *    ✅ ถ้าไม่เหลืองานไหนในสัญญาแล้ว → สร้าง "สัญญาเปล่า" (ยังไม่ลงวันที่) ด้วยข้อมูลสัญญาเดิมแทน
+ *    คัดเฉพาะข้อมูลระดับสัญญา (ไม่เอารูป/รายงาน/บิลของงานที่ลบ) · รหัสสัญญาเดิม = เอกสารสัญญา/ระบบอื่นในสัญญายังผูกอยู่
+ */
+const CONTRACT_SHELL_FIELDS = [
+  "department", "departmentTag", "company", "site", "customerId", "province", "city", "title", "system",
+  "responsiblePerson", "responsiblePersonId", "contactName", "contactTel", "statusNote", "remark",
+  "renewDeclined", "renewDeclinedReason", "renewDeclinedAt", "renewedToGroupId",
+  "contractGroupId", "contractBundleId", "contractNo", "quotationNo", "contractStart", "contractEnd",
+  "visitCount", "intervalMonths", "contractYears", "planFirstMonth", "planMonths", "planSentDocs",
+  "estimatedDaysPerVisit", "jobValue", "jobValueVatIncluded", "contractQuotationFiles",
+  "backgroundColor", "textColor", "fontSize", "userId",
+];
+async function keepContractShell(source, excludeId) {
+  const src = source && typeof source.toObject === "function" ? source.toObject() : source;
+  const gid = String(src?.contractGroupId || "").trim();
+  if (!gid) return null;
+  const left = await CalendarEvent.exists({ contractGroupId: gid, ...(excludeId ? { _id: { $ne: excludeId } } : {}) });
+  if (left) return null;
+  const shell = {};
+  CONTRACT_SHELL_FIELDS.forEach((k) => { if (src[k] !== undefined && src[k] !== null) shell[k] = src[k]; });
+  return new CalendarEvent({ ...shell, contractGroupId: gid, unscheduled: true, approvalStatus: "approved" }).save();
+}
+
+async function findDuplicateContractNo(contractNo, excludeContractGroupId, bundleId) {
   const trimmed = (contractNo || "").trim();
   if (!trimmed) return null;
   const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -71,8 +106,21 @@ async function findDuplicateContractNo(contractNo, excludeContractGroupId) {
     quoteOnly: { $ne: true },
     cancelledAt: null,
   };
+  // 🧩 ไม่ได้ส่ง bundleId มา (เช่น ลงครั้งใหม่ของระบบที่ 2 จากหน้าปฏิทิน) = หาจากสัญญาตัวเองให้ — กันขึ้น "เลขซ้ำ" กับระบบพี่น้อง
+  const bid = String(bundleId || "").trim() || (excludeContractGroupId ? await bundleIdOfGroup(excludeContractGroupId) : "");
+  if (bid) query.contractBundleId = { $ne: bid };
   return CalendarEvent.findOne(query).select("contractGroupId contractNo site company title system").lean();
 }
+
+/**
+ * 🧩 ข้อมูล "ระดับสัญญา" ที่ทุกระบบในสัญญาเดียวกัน (contractBundleId) ต้องตรงกันเสมอ — แก้ที่ระบบไหนก็ซิงก์ให้ทุกระบบ
+ *    ไม่รวม: ระบบ · จำนวนครั้ง/รอบเข้า/วันต่อครั้ง/แผนรายเดือน (ของแต่ละระบบ) · มูลค่า/ค่าคอม (เก็บที่ระบบหลักที่เดียว กันนับซ้ำ)
+ */
+const BUNDLE_SHARED_FIELDS = [
+  "contractNo", "quotationNo", "contractStart", "contractEnd", "contractYears", "province", "city",
+  "responsiblePerson", "responsiblePersonId", "departmentTag", "contactName", "contactTel",
+  "renewDeclined", "renewDeclinedAt", "renewDeclinedReason", "renewedToGroupId",
+];
 
 /** ข้อความ 409 เลขที่สัญญาซ้ำ — บอกว่าชนกับสัญญาไหน ผู้ใช้ไปตรวจต่อได้ทันที */
 function dupContractNoMessage(contractNo, dup) {
@@ -336,6 +384,9 @@ module.exports = {
   findMutualOverlaps,
   findDuplicateContractRound,
   findDuplicateContractNo,
+  bundleIdOfGroup,
+  keepContractShell,
+  BUNDLE_SHARED_FIELDS,
   dupContractNoMessage,
   normalizeContractValue,
   formatContractValue,

@@ -16,6 +16,7 @@ const {
   findMutualOverlaps,
   findDuplicateContractRound,
   findDuplicateContractNo,
+  bundleIdOfGroup,
   dupContractNoMessage,
   effectiveResponsibleOrClauses,
   strictResponsibleOrClauses,
@@ -105,7 +106,7 @@ module.exports = (router) => {
         // (ดู PUT /:id/schedule) — ไม่ต้องสร้าง event ที่มีวันที่ปลอมๆ ขึ้นมาแค่เพื่อให้มี record
         // ✅ contractGroupId: รับจาก client ได้ด้วย (ใช้ตอนวางแผนล่วงหน้าครั้งถัดไปของ "สัญญาที่มีอยู่แล้ว"
         // จากหน้าแผนงานล่วงหน้า) ถ้าไม่ส่งมาค่อยสุ่มใหม่ (กรณีสร้างสัญญาใหม่ทั้งชุดจากหน้าภาพรวมสัญญา)
-        isContractBatch, contractGroupId, contractNo, quotationNo, contractStart, contractEnd, visitCount, intervalMonths, contractYears, estimatedDaysPerVisit, jobValue,
+        isContractBatch, contractGroupId, contractBundleId, contractNo, quotationNo, contractStart, contractEnd, visitCount, intervalMonths, contractYears, estimatedDaysPerVisit, jobValue,
         // ✅ เลือกหมวดหมู่ "งานทั่วไป"/"งานโปรเจค" ได้ตั้งแต่ตอนสร้างแผนงานเลย (ขั้นตอนที่ 1 ในฟอร์ม
         // AddDraftEvent.js) แทนที่จะต้องไปกดจัดหมวดหมู่ย้อนหลังทีหลังในหน้า "ภาพรวมงาน" เสมอ — ไม่เกี่ยวกับ
         // งานตามสัญญา (isContractBatch) ซึ่งไม่มีแนวคิดหมวดหมู่นี้อยู่แล้ว (เป็นสัญญาจริงเสมอ)
@@ -182,8 +183,10 @@ module.exports = (router) => {
 
       // ✅ ห้ามเลขที่สัญญาซ้ำกับสัญญาอื่น — excludeContractGroupId ส่ง contractGroupId ที่ client ให้มา
       // ด้วย (ถ้ามี) เผื่อเป็นการเพิ่มแผนงานล่วงหน้าครั้งถัดไปของสัญญาเดิม ซึ่งเลขที่สัญญาจะซ้ำกับตัวเองเสมอ
+      // 🧩 แผนงานครั้งถัดไปของระบบในสัญญาหลายระบบ — ใช้ bundle ของสัญญาเดิม (หน้าจอไม่ต้องส่งมาเอง)
+      const bundleId = String(contractBundleId || "").trim() || (isContractBatch && contractGroupId ? await bundleIdOfGroup(contractGroupId) : "");
       if (isContractBatch && contractNo) {
-        const dupContractNo = await findDuplicateContractNo(contractNo, contractGroupId);
+        const dupContractNo = await findDuplicateContractNo(contractNo, contractGroupId, bundleId);
         if (dupContractNo) {
           return res.status(409).json({ message: dupContractNoMessage(contractNo, dupContractNo) });
         }
@@ -228,6 +231,7 @@ module.exports = (router) => {
         ...(isContractBatch ? {
           contractGroupId: contractGroupId || crypto.randomUUID(),
           contractNo, quotationNo, contractStart, contractEnd, intervalMonths, visitCount, jobValue,
+          ...(bundleId ? { contractBundleId: bundleId } : {}),
           ...(Number(contractYears) > 0 ? { contractYears: Number(contractYears) } : {}),
           ...(Number(estimatedDaysPerVisit) > 0 ? { estimatedDaysPerVisit: Number(estimatedDaysPerVisit) } : {}),
         } : (jobClassification ? { jobClassification } : {})),

@@ -11,6 +11,8 @@ const {
   crypto,
   MAX_VISIT_COUNT,
   findDuplicateContractNo,
+  BUNDLE_SHARED_FIELDS,
+  keepContractShell,
   dupContractNoMessage,
   diffContractFields,
   DEPARTMENT,
@@ -280,6 +282,7 @@ module.exports = (router) => {
         return res.status(400).json({ message: "กรุณาระบุครั้งที่ที่ต้องการแยกออก" });
       }
 
+      const sample = await CalendarEvent.findOne({ contractGroupId, time: String(time) }).lean();
       const result = await CalendarEvent.updateMany(
         { contractGroupId, time: String(time) },
         {
@@ -299,6 +302,8 @@ module.exports = (router) => {
       if (result.matchedCount === 0) {
         return res.status(404).json({ message: "ไม่พบครั้งที่นี้ในสัญญา" });
       }
+      // 🛟 แยกครั้งสุดท้ายออกแล้ว สัญญาต้องยังอยู่ (เป็นสัญญาเปล่า) — ดู keepContractShell
+      if (sample) await keepContractShell(sample);
 
       res.json({ success: true, modifiedCount: result.modifiedCount });
     } catch (error) {
@@ -413,8 +418,19 @@ module.exports = (router) => {
       const {
         contractNo, quotationNo, contractStart, contractEnd, visitCount, intervalMonths, contractYears, estimatedDaysPerVisit, jobValue, commission, province, city,
         team, resPerson, responsiblePerson, responsiblePersonId, departmentTag, statusNote, remark, contactName, contactTel,
-        planFirstMonth, planMonths, renewDeclined, renewDeclinedReason, renewedToGroupId,
+        planFirstMonth, planMonths, renewDeclined, renewDeclinedReason, renewedToGroupId, contractBundleId,
       } = req.body;
+      // 🧩 สัญญาหลายระบบ — กลุ่มสัญญาเดียวกันของระบบนี้ (ค่าใหม่ถ้าส่งมา ไม่งั้นค่าเดิม)
+      const currentBundle = String(events[0].contractBundleId || "").trim();
+      let nextBundle = currentBundle;
+      if (contractBundleId !== undefined) {
+        nextBundle = String(contractBundleId || "").trim();
+        // เข้ากลุ่มได้เฉพาะ: กลุ่มของตัวเอง (ค่า = contractGroupId ตัวเอง) หรือกลุ่มที่มีอยู่จริง
+        if (nextBundle && nextBundle !== String(contractGroupId)
+          && !(await CalendarEvent.exists({ $or: [{ contractBundleId: nextBundle }, { contractGroupId: nextBundle }] }))) {
+          return res.status(400).json({ message: "ไม่พบสัญญาที่จะรวมระบบเข้าไป" });
+        }
+      }
 
       // ✅ (26 พ.ย. 2569) เดือนเข้าครั้งที่ 1 ของแผนงาน — "YYYY-MM" หรือ "" (ล้าง)
       if (planFirstMonth !== undefined && planFirstMonth !== null && planFirstMonth !== "" && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(planFirstMonth))) {
@@ -435,7 +451,7 @@ module.exports = (router) => {
       // ✅ ห้ามเลขที่สัญญาซ้ำกับสัญญาอื่น — excludeContractGroupId เป็นตัวเอง เพราะทุกครั้งในสัญญานี้
       // มี contractNo เดิมอยู่แล้วโดยตั้งใจ (ไม่ถือว่าซ้ำ)
       if (contractNo !== undefined) {
-        const dupContractNo = await findDuplicateContractNo(contractNo, contractGroupId);
+        const dupContractNo = await findDuplicateContractNo(contractNo, contractGroupId, nextBundle);
         if (dupContractNo) {
           return res.status(409).json({ message: dupContractNoMessage(contractNo, dupContractNo) });
         }
@@ -449,6 +465,7 @@ module.exports = (router) => {
       }
 
       const update = {};
+      if (contractBundleId !== undefined) update.contractBundleId = nextBundle;
       if (contractNo !== undefined) update.contractNo = contractNo;
       if (province !== undefined) update.province = String(province || "").trim();
       if (city !== undefined) update.city = String(city || "").trim();
@@ -582,8 +599,19 @@ module.exports = (router) => {
         url: `/operation/${events[0]._id}`,
         changes: changes.filter((c) => ["jobValue", "commission", "jobValueVatIncluded"].includes(c.field)).map(({ label, from, to }) => ({ label, from, to })),
       });
+      // 🧩 สัญญาหลายระบบ — ข้อมูลระดับสัญญาซิงก์ให้ทุกระบบในสัญญาเดียวกัน (ระบบ/รอบ/มูลค่า ไม่ซิงก์)
+      let bundleEvents = [];
+      if (nextBundle) {
+        const shared = {};
+        BUNDLE_SHARED_FIELDS.forEach((k) => { if (update[k] !== undefined) shared[k] = update[k]; });
+        const siblingQuery = { contractBundleId: nextBundle, contractGroupId: { $nin: [null, "", String(contractGroupId)] } };
+        if (Object.keys(shared).length) {
+          await CalendarEvent.updateMany(siblingQuery, logEntry ? { $set: shared, $push: { activityLog: logEntry } } : { $set: shared });
+          bundleEvents = await CalendarEvent.find(siblingQuery).lean();
+        }
+      }
       const updatedEvents = await CalendarEvent.find({ contractGroupId }).lean();
-      res.json({ events: updatedEvents });
+      res.json({ events: updatedEvents, bundleEvents });
     } catch (error) {
       console.error("❌ Error updating contract fields:", error);
       res.status(500).send("Internal Server Error");
