@@ -20,9 +20,31 @@ const {
 const { thaiDate } = require("../../utils/thaiDate");
 
 const { sendPushToUsers } = require("../../services/PushNotify");
-const { billingStatus } = require("../../utils/billing");
+const { billingStatus, toBeforeVat } = require("../../utils/billing");
+/** "67,500 บาท (ก่อน VAT)" — ข้อความในประวัติ/แจ้งเตือนใช้ยอดก่อน VAT ชุดเดียวกับหน้าจอ */
+const beforeVatText = (billing, amount) => `${toBeforeVat(billing, amount).toLocaleString("th-TH")} บาท (ก่อน VAT)`;
 const ML = require("../../services/moneyLog");
 const billRef = (event) => ({ kind: "billing", refId: event._id, refLabel: ML.jobRefLabel(event), url: `/finance?tab=billing&jobId=${event._id}` });
+
+/**
+ * 🔍 (23 ธ.ค. 2569 ผู้ใช้: "ตรวจสอบยอดและเอกสารต่างๆ อย่าให้ผิดพลาด โดยเฉพาะเรื่องเงิน") เลขที่ใบวางบิลนี้อยู่ที่งานอื่นแล้วหรือยัง
+ * วันอื่นของงานเดียวกัน (jobGroupId) ไม่นับ · หลายเลขที่ในช่องเดียว ("A, B") เทียบทีละเลข
+ * @returns {Promise<string>} ข้อความบอกว่าซ้ำกับงานไหน · "" = ไม่ซ้ำ
+ */
+async function duplicateInvoice(event, invoiceNo) {
+  const nos = String(invoiceNo || "").split(",").map((x) => x.trim()).filter((x) => x.length >= 4);
+  if (!nos.length) return "";
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hit = await CalendarEvent.findOne({
+    _id: { $ne: event._id },
+    ...(event.jobGroupId ? { jobGroupId: { $ne: event.jobGroupId } } : {}),
+    "billing.invoicedAt": { $ne: null },
+    $or: nos.map((x) => ({ "billing.invoiceNo": { $regex: `(^|,)\\s*${esc(x)}\\s*(,|$)`, $options: "i" } })),
+  }).select("company site title system time billing.invoiceNo billing.amountBeforeVat billing.netAmount").lean();
+  if (!hit) return "";
+  const where = [hit.site || hit.company, [hit.title, hit.system].filter(Boolean).join(" "), hit.time ? `ครั้งที่ ${hit.time}` : ""].filter(Boolean).join(" · ");
+  return `เลขที่ ${hit.billing.invoiceNo} ใช้กับงานอื่นแล้ว (${where} · ${beforeVatText(hit.billing, hit.billing.netAmount)})`;
+}
 
 /** แจ้งผู้เกี่ยวข้องกับงานเมื่อบันทึกรับเงิน — ผู้รับผิดชอบ · ผู้ลงงาน · หัวหน้าทีม (ยกเว้นคนที่บันทึก) */
 async function notifyPayment(event, amount, actorId) {
@@ -31,8 +53,9 @@ async function notifyPayment(event, amount, actorId) {
   if (!ids.length) return;
   const st = billingStatus(event.billing);
   const where = [event.company, event.site].filter(Boolean).join(" · ") || event.title || "งาน";
+  const got = beforeVatText(event.billing, amount);
   await sendPushToUsers(ids, {
-    title: st.state === "paid" ? `💰 ลูกค้าชำระครบแล้ว ${Math.round(amount).toLocaleString("th-TH")} บาท` : `💰 รับเงินแล้ว ${Math.round(amount).toLocaleString("th-TH")} บาท`,
+    title: st.state === "paid" ? `💰 ลูกค้าชำระครบแล้ว ${got}` : `💰 รับเงินแล้ว ${got}`,
     body: `${where}${event.billing?.invoiceNo ? ` · ${event.billing.invoiceNo}` : ""}${st.state === "paid" ? "" : `
 คงเหลือ ${Math.round(st.outstanding || 0).toLocaleString("th-TH")} บาท`}`,
     url: `/billing?jobId=${event._id}`,
@@ -94,6 +117,11 @@ module.exports = (router) => {
 
       const amounts = computeBillingAmounts({ amountBeforeVat: base, vatRate, whtRate });
       const prev = event.billing || {};
+      // 🔍 เลขที่ซ้ำกับงานอื่น = ให้หน้าจอถามก่อน (แอปเวอร์ชันเก่าไม่ส่ง checkDuplicate = บันทึกได้ตามเดิม)
+      if (req.body.checkDuplicate === true && !prev.linkedChain && String(invoiceNo || "").trim() !== String(prev.invoiceNo || "").trim()) {
+        const dup = await duplicateInvoice(event, invoiceNo);
+        if (dup) return res.status(409).json({ code: "DUPLICATE_INVOICE_NO", message: `${dup} — ถ้าบันทึกยอดเต็มซ้ำ ยอดวางบิลรวมจะนับ 2 ครั้ง` });
+      }
       const prevBill = ML.snap({ v: event.billing || {} }).v; // 💰 ค่าก่อนแก้ (event.billing ถูกเขียนทับด้านล่าง)
 
       // ✅ (10 ธ.ค. 2569 เฟส 3) ออกใบแจ้งหนี้ "ในระบบ" ไปแล้ว — ยอด/เลขที่ต้องตรงกับใบที่ออกเสมอ
@@ -139,7 +167,7 @@ module.exports = (router) => {
       event.activityLog.push({
         action: "billing_updated",
         detail: billChanges.length ? `แก้ข้อมูลวางบิล · ${ML.changesText(billChanges)}`
-          : `วางบิล ${amounts.netAmount.toLocaleString("th-TH")} บาท (ก่อน VAT ${amounts.amountBeforeVat.toLocaleString("th-TH")}) ครบกำหนด ${thaiDate(computeDueAt(billedAt, term))}`,
+          : `วางบิล ${amounts.amountBeforeVat.toLocaleString("th-TH")} บาท (ก่อน VAT) ครบกำหนด ${thaiDate(computeDueAt(billedAt, term))}`,
         userId: actor.id,
         userName: actor.name,
         timestamp: new Date(),
@@ -155,7 +183,7 @@ module.exports = (router) => {
   });
 
   /**
-   * ให้ AI อ่านยอดจากรูปใบวางบิลที่ช่างแนบมา
+   * ให้ AI อ่านยอดจากใบวางบิลที่ช่างแนบมา (รูป/PDF)
    * ⚠️ ไม่บันทึกอะไรลงฐานข้อมูลเลย — คืนค่ากลับไปเติมในฟอร์มให้คนตรวจแล้วกดบันทึกเองเสมอ
    * (ข้อมูลการเงินที่ผิดแล้วตามแก้ยากมาก ใบกำกับภาษีออกไปแล้ว/แจ้งลูกค้าไปแล้ว)
    * ⚠️ รับเฉพาะ fileId ของไฟล์ที่แนบอยู่กับงานนี้จริง ไม่ใช่รับ URL อิสระจาก client — ไม่งั้นกลายเป็น
@@ -171,7 +199,7 @@ module.exports = (router) => {
       // ไม่งั้น isJobParticipant จะได้ undefined ทุกช่องแล้วคืน false เสมอ = ช่างโดน 403 ทุกครั้ง
       // ทั้งที่เป็นงานตัวเอง (บั๊กแบบเงียบที่หาสาเหตุยากมาก เพราะโค้ดสิทธิ์ดูถูกต้องทุกบรรทัด)
       const event = await CalendarEvent.findById(req.params.id)
-        .select("invoiceFiles userId team resPerson responsiblePerson responsiblePersonId teamMembers")
+        .select("invoiceFiles jobGroupId company site title system userId team resPerson responsiblePerson responsiblePersonId teamMembers")
         .lean();
       if (!event) return res.status(404).json({ message: "ไม่พบงานนี้" });
       if (!requireEventFinanceAccess(req, res, event)) return;
@@ -182,19 +210,25 @@ module.exports = (router) => {
       const files = (event.invoiceFiles || []).filter((f) => wanted.includes(String(f._id)));
       if (!files.length) return res.status(404).json({ message: "ไม่พบไฟล์ใบวางบิลนี้ในงานดังกล่าว" });
 
-      const isImage = (file) => /^image\//.test(file.fileType || "") || /\.(png|jpe?g|webp|gif)$/i.test(file.fileName || "");
-      const images = files.filter(isImage);
-      if (!images.length) {
-        return res.status(400).json({ message: "อ่านได้เฉพาะไฟล์รูปภาพเท่านั้น (ไฟล์ PDF ให้กรอกยอดเอง)" });
+      // 🔁 (23 ธ.ค. 2569 ผู้ใช้: "ให้ AI สังเกตจากการอ่านเอกสารที่แนบเข้าไปเบื้องต้น และอ่านค่าเงิน") อ่านได้ทั้งรูปและ PDF
+      const { isPdfFile, isImageFile } = require("../../services/aiFileSource");
+      const readable = files.filter((f) => f.fileUrl && (isImageFile(f) || isPdfFile(f)));
+      if (!readable.length) {
+        return res.status(400).json({ message: "อ่านได้เฉพาะรูปภาพและ PDF — ไฟล์ชนิดอื่นให้กรอกยอดเอง" });
       }
-      if (images.length > InvoiceScan.MAX_FILES) {
+      if (readable.length > InvoiceScan.MAX_FILES) {
         return res.status(400).json({ message: `อ่านพร้อมกันได้ไม่เกิน ${InvoiceScan.MAX_FILES} ไฟล์` });
       }
 
-      const result = await InvoiceScan.scanInvoiceImages(images.map((f) => f.fileUrl));
-      // บอกหน้าจอว่าไฟล์ลำดับไหนคือไฟล์อะไร (แสดงรายใบ) · ไฟล์ที่ไม่ใช่รูปถูกข้าม
-      result.fileIds = images.map((f) => String(f._id));
-      result.skipped = files.length - images.length;
+      const result = await InvoiceScan.scanInvoiceFiles(readable, { company: event.company, site: event.site });
+      // 🔍 เลขที่ที่อ่านได้ถูกใช้กับงานอื่นแล้ว = บอกให้ตรวจ (แนบไฟล์ผิดงาน / วางบิลซ้ำ)
+      if (result.found) {
+        const dup = await duplicateInvoice(event, result.invoiceNo);
+        if (dup) result.note = [result.note, dup].filter(Boolean).join(" · ");
+      }
+      // บอกหน้าจอว่าไฟล์ลำดับไหนคือไฟล์อะไร (แสดงรายใบ) · ไฟล์ที่อ่านไม่ได้ถูกข้าม
+      result.fileIds = readable.map((f) => String(f._id));
+      result.skipped = files.length - readable.length;
       res.json({ result });
     } catch (err) {
       console.error("❌ Error scanning invoice:", err?.status, err?.message);
@@ -278,8 +312,8 @@ module.exports = (router) => {
       if (amount - outstanding > 0.005) {
         return res.status(409).json({
           message:
-            `รับเงินเกินยอดที่ค้างอยู่ไม่ได้ — ยอดบิล ${netAmount.toLocaleString("th-TH")} บาท ` +
-            `รับมาแล้ว ${paidSoFar.toLocaleString("th-TH")} บาท คงเหลือ ${outstanding.toLocaleString("th-TH")} บาท`,
+            `รับเงินเกินยอดที่ค้างอยู่ไม่ได้ — ยอดบิล ${beforeVatText(event.billing, netAmount)} ` +
+            `รับมาแล้ว ${beforeVatText(event.billing, paidSoFar)} คงเหลือ ${beforeVatText(event.billing, outstanding)}`,
         });
       }
       const paidAt = req.body.paidAt ? new Date(req.body.paidAt) : new Date();
@@ -311,7 +345,7 @@ module.exports = (router) => {
       event.activityLog = event.activityLog || [];
       event.activityLog.push({
         action: "payment_recorded",
-        detail: `รับเงิน ${amount.toLocaleString("th-TH")} บาท (${thaiDate(paidAt)})${files.length ? ` · แนบหลักฐาน ${files.length} ไฟล์` : ""}`,
+        detail: `รับเงิน ${beforeVatText(event.billing, amount)} ${thaiDate(paidAt)}${files.length ? ` · แนบหลักฐาน ${files.length} ไฟล์` : ""}`,
         userId: actor.id,
         userName: actor.name,
         timestamp: new Date(),
@@ -378,7 +412,7 @@ module.exports = (router) => {
       event.activityLog = event.activityLog || [];
       event.activityLog.push({
         action: "payment_updated",
-        detail: `แก้ไขหลักฐานการรับเงิน ${Number(item.amount).toLocaleString("th-TH")} บาท` +
+        detail: `แก้ไขหลักฐานการรับเงิน ${beforeVatText(event.billing, item.amount)}` +
           `${item.receiptNo ? ` (ใบเสร็จ ${item.receiptNo})` : ""}${added.length ? ` · แนบไฟล์ ${added.length} ไฟล์` : ""}${removeUrl ? " · ลบไฟล์ 1 ไฟล์" : ""}`,
         userId: actor.id,
         userName: actor.name,
@@ -388,7 +422,7 @@ module.exports = (router) => {
       await event.save();
       await ML.record(req, {
         ...billRef(event),
-        changes: ML.diff({ v: prevReceiptNo }, { v: item.receiptNo }, [["v", `เลขที่ใบเสร็จ (รับเงิน ${ML.FORMAT.money(item.amount)})`]]),
+        changes: ML.diff({ v: prevReceiptNo }, { v: item.receiptNo }, [["v", `เลขที่ใบเสร็จ (รับเงิน ${beforeVatText(event.billing, item.amount)})`]]),
       });
       res.json({ event: event.toObject() });
     } catch (err) {
@@ -414,7 +448,7 @@ module.exports = (router) => {
 
       const actor = financeActor(req);
       const removedAmount = Number(item.amount) || 0;
-      const removedText = [ML.FORMAT.money(removedAmount), item.paidAt && `รับเมื่อ ${thaiDate(item.paidAt)}`, item.receiptNo && `ใบเสร็จ ${item.receiptNo}`].filter(Boolean).join(" · ");
+      const removedText = [beforeVatText(event.billing, removedAmount), item.paidAt && `รับเมื่อ ${thaiDate(item.paidAt)}`, item.receiptNo && `ใบเสร็จ ${item.receiptNo}`].filter(Boolean).join(" · ");
       item.deleteOne();
       event.activityLog = event.activityLog || [];
       event.activityLog.push({

@@ -32,7 +32,7 @@ const actorName = (u) => [u?.fname, u?.lname].filter(Boolean).join(" ") || u?.us
 const actor = (req) => ({ userId: String(req.userId || ""), name: actorName(req.user) });
 
 // 🔁 (19 ธ.ค. 2569 "ชื่อซ้ำแล้วระบบงง") ใช้ตัวเช็คกลางตัวเดียวกับงาน — จับคู่คนด้วยรหัสก่อน (utils/personMatch.js)
-const { isJobParticipant } = require("./calendarEvent/shared");
+const { isJobParticipant, isMyResponsibility } = require("./calendarEvent/shared");
 const canFinanceEvent = (req, event) => can(req.user, "editFinance") || isJobParticipant(event, req.userId, req.user?.fname);
 
 async function customerOf(event, override = {}) {
@@ -61,10 +61,11 @@ router.get("/ar", verifyToken, async (req, res) => {
   try {
     if (!can(req.user, "viewFinance")) return res.status(403).json({ message: "ไม่มีสิทธิ์ดูข้อมูลการเงิน" });
     const events = await CalendarEvent.find({ "billing.invoicedAt": { $ne: null } })
-      .select("billing.invoiceNo billing.invoiceSource billing.invoicedAt billing.dueAt billing.netAmount billing.payments.amount company site title system jobNo customerId userId resPerson team responsiblePersonId responsiblePerson teamMembers")
+      .select("billing.invoiceNo billing.invoiceSource billing.invoicedAt billing.dueAt billing.netAmount billing.amountBeforeVat billing.vatAmount billing.payments.amount company site title system jobNo customerId userId resPerson team responsiblePersonId responsiblePerson teamMembers")
       .lean();
     const all = can(req.user, "editFinance") || can(req.user, "viewAllJobs");
-    const scoped = all ? events : events.filter((e) => isJobParticipant(e, req.userId, req.user?.fname));
+    // 🔁 (23 ธ.ค. 2569 ผู้ใช้: "หน้าของช่างให้เห็นแค่ของตัวเองรับผิดชอบ") เดิมเห็นทุกงานที่มีชื่ออยู่ (รวมงานที่แค่เป็นลูกทีม)
+    const scoped = all ? events : events.filter((e) => isMyResponsibility(e, req.userId, req.user?.fname));
     // ✅ ใบแจ้งหนี้/ใบกำกับภาษีจากเมนูเอกสารขายที่ไม่ได้ผูกงาน — นับเป็นลูกหนี้ด้วย (ยอดรับ = ใบเสร็จ + ใบลดหนี้ที่อ้างถึง)
     let docRows = [];
     if (all) {
@@ -84,9 +85,12 @@ router.get("/ar", verifyToken, async (req, res) => {
         const rel = related.filter((r) => String(r.refDoc.docId) === String(b._id));
         const sum = (t) => rel.filter((r) => r.docType === t).reduce((s, r) => s + (Number(r.amounts?.net) || 0), 0);
         const net = (Number(b.amounts?.net) || 0) + sum("debit_note");
+        // ก่อน VAT ของใบ + ใบเพิ่มหนี้ (คู่กับ net)
+        const debit = (k) => rel.filter((r) => r.docType === "debit_note").reduce((t, r) => t + (Number(r.amounts?.[k]) || 0), 0);
         return {
           _id: b._id, company: b.customer?.name, site: b.projectName, title: svc.TYPES[b.docType].label, jobNo: b.jobNo, customerId: b.customer?.customerId,
-          billing: { invoiceNo: b.docNumber, invoiceSource: b.source === "external" ? "external" : "system", invoicedAt: b.issueDate, dueAt: b.dueDate || b.issueDate, netAmount: net, payments: [{ amount: sum("receipt") + sum("credit_note") }] },
+          responsiblePerson: b.salesperson?.name || "", responsiblePersonId: b.salesperson?.userId || "", // ใบที่ไม่ผูกงาน = พนักงานขายบนเอกสาร
+          billing: { invoiceNo: b.docNumber, invoiceSource: b.source === "external" ? "external" : "system", invoicedAt: b.issueDate, dueAt: b.dueDate || b.issueDate, netAmount: net, amountBeforeVat: (Number(b.amounts?.beforeVat) || 0) + debit("beforeVat"), vatAmount: (Number(b.amounts?.vat) || 0) + debit("vat"), payments: [{ amount: sum("receipt") + sum("credit_note") }] },
           salesDocId: String(b._id),
         };
       });

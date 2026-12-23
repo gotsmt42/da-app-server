@@ -265,6 +265,16 @@ function strictResponsibleOrClauses(userId, fname) {
 // กันคนละช่อง ทำให้งานที่มอบหมายให้คนอื่นแล้วยังผ่านได้) ดูคำอธิบายเต็มที่ฟังก์ชันนั้น
 // ⚠️ ถ้าแก้ที่นี่ต้องไปแก้ที่โน่นด้วยเสมอ ไม่งั้น "สิ่งที่มองเห็น" กับ "สิ่งที่แก้ไขได้" จะไม่ตรงกัน
 /**
+ * งานในความรับผิดชอบของคนนี้ — มอบหมายผู้รับผิดชอบไว้แล้ว = ต้องเป็นคนนี้ · ยังไม่มอบหมาย = เป็นหัวหน้าทีม
+ * (ตรรกะเดียวกับ effectiveResponsibleOrClauses แต่เช็คทีละงาน) · ใช้กับรายงานการเงินของช่าง
+ */
+function isMyResponsibility(event, userId, fname) {
+  const uid = String(userId);
+  const assigned = Boolean(event?.responsiblePersonId || event?.responsiblePerson);
+  return Boolean(assigned ? isResponsibleSlot(event, uid, fname) : isLead(event, uid, fname));
+}
+
+/**
  * ✅ "คนที่เกี่ยวข้องกับงานนี้" — ผู้ลงงาน (คนสร้าง) · ผู้รับผิดชอบ · หัวหน้าทีมที่เข้างาน · ลูกทีม
  * ใช้กับหน้าที่ผู้ใช้ระบุว่า "ใครก็ได้ที่มีชื่อในงาน ต้องเข้าดู/อัปเดตงานตัวเองได้" — หน้า /finance
  * (ติดตามใบเสนอราคา + วางบิล/รับเงิน) และการติดตามใบเสนอราคา
@@ -394,4 +404,5 @@ module.exports = {
   effectiveResponsibleOrClauses,
   strictResponsibleOrClauses,
   isJobParticipant,
+  isMyResponsibility,
 };

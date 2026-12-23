@@ -13,6 +13,7 @@
  */
 const { can } = require("../config/roles");
 const { thaiDate, formatThai } = require("../utils/thaiDate");
+const { toBeforeVat } = require("../utils/billing");
 
 /** ประเภทรายการ → ชื่อที่แสดง + สิทธิ์ที่ต้องมีจึงเห็น (ใครเห็นข้อมูลต้นทางไม่ได้ ต้องไม่เห็นจากประวัติ) */
 const KINDS = {
@@ -132,7 +133,7 @@ const SPECS = {
     ["amountBeforeVat", "ยอดก่อน VAT", "money0"],
     ["vatRate", "VAT", "percent"],
     ["whtRate", "หัก ณ ที่จ่าย", "percent"],
-    ["netAmount", "ยอดสุทธิ", "money0"],
+    ["netAmount", "ยอดที่ลูกค้าโอน", "money0"],
   ],
   purchaseVat: [
     ["buyer.nameTh", "บริษัทผู้ซื้อ"],
@@ -236,7 +237,7 @@ function lostValues(e) {
   const paid = (e.billing?.payments || []).reduce((t, p) => t + (Number(p.amount) || 0), 0);
   return [
     ["มูลค่างาน", e.jobValue], ["ค่าคอมมิชชั่น", e.commission], ["มูลค่าครั้งนี้", e.workValue],
-    ["ยอดวางบิล", e.billing?.invoicedAt ? e.billing.netAmount : null], ["รับเงินแล้ว", paid || null],
+    ["ยอดวางบิล (ก่อน VAT)", e.billing?.invoicedAt ? toBeforeVat(e.billing, e.billing.netAmount) : null], ["รับเงินแล้ว (ก่อน VAT)", paid ? toBeforeVat(e.billing, paid) : null],
   ].filter(([, v]) => !isEmpty(v)).map(([label, v]) => ({ label, from: FORMAT.money(v), to: "(ลบออก)" }));
 }
 

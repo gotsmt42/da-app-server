@@ -536,7 +536,7 @@ async function checkAndNotifyOverdueInvoices() {
     if (await NotifyLog.claimOncePerWeek("overdue-invoices", "broadcast", "admin+manager")) {
       await sendPushToRoles(SUPERVISOR_ROLES, {
         title: `💰 ใบวางบิลเลยกำหนดชำระ ${overdue.length} ใบ`,
-        body: `ค้างรับรวม ${Math.round(totalOutstanding).toLocaleString("th-TH")} บาท\nนานสุด ${worst.st.overdueDays} วัน · ${worst.e.company || "ไม่ระบุลูกค้า"}\nแตะเพื่อติดตามการชำระ`,
+        body: `ค้างรับรวม ${Math.round(totalOutstanding).toLocaleString("th-TH")} บาท (ก่อน VAT)\nนานสุด ${worst.st.overdueDays} วัน · ${worst.e.company || "ไม่ระบุลูกค้า"}\nแตะเพื่อติดตามการชำระ`,
         // ⚠️ ใช้ชื่อ status ไม่ใช่ tab — ฝั่งหน้าเว็บ /billing เป็นลิงก์เก่าที่พาไปหน้ารวมการเงิน
         // ซึ่งใช้ tab เลือกแท็บของตัวเองอยู่แล้ว ถ้าส่ง tab มาด้วยจะแย่งกันจนเปิดผิดแท็บ
         // (ดู LegacyTabRedirect ใน da-app/src/app/router/index.js และตัวรับค่าใน BillingTracking.js)
@@ -582,7 +582,7 @@ async function checkAndNotifyInvoicesDueSoon() {
       await sendPushToUsers([uid], {
         title: `⏰ ใบวางบิลใกล้ครบกำหนดชำระ ${list.length} ใบ`,
         body: `${first.e.company || first.e.site || "ลูกค้า"}${first.e.billing.invoiceNo ? ` · ${first.e.billing.invoiceNo}` : ""} · อีก ${daysLeft(first.e)} วัน
-ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท — แจ้งลูกค้าล่วงหน้า`,
+ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท (ก่อน VAT) — แจ้งลูกค้าล่วงหน้า`,
         url: list.length === 1 ? `/billing?jobId=${first.e._id}` : "/billing?status=unpaid",
         tag: "invoice-due-soon",
       });
@@ -591,7 +591,7 @@ async function checkAndNotifyInvoicesDueSoon() {
       const sum = soon.reduce((s, x) => s + x.st.outstanding, 0);
       await sendPushToRoles(SUPERVISOR_ROLES, {
         title: `⏰ ใบวางบิลครบกำหนดภายใน ${DUE_SOON_DAYS} วัน ${soon.length} ใบ`,
-        body: `ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท
+        body: `ค้างรับรวม ${Math.round(sum).toLocaleString("th-TH")} บาท (ก่อน VAT)
 แตะเพื่อดูรายงานลูกหนี้`,
         url: "/finance?tab=ar",
         tag: "invoice-due-soon-summary",

@@ -32,6 +32,7 @@ function buildAging(events, now = new Date()) {
   const counts = emptyBuckets();
   const byCustomer = new Map();
   let total = 0;
+  let totalBeforeVat = 0;
   let invoiceCount = 0;
   (events || []).forEach((e) => {
     const st = billingStatus(e.billing, now);
@@ -39,18 +40,22 @@ function buildAging(events, now = new Date()) {
     const due = e.billing.dueAt ? new Date(e.billing.dueAt) : null;
     const overdueDays = due ? Math.floor((now - due) / 86400000) : 0;
     const bucket = bucketOf(overdueDays);
-    const amount = round2(st.outstanding);
+    // ยอดหลัก = รวม VAT (เลขเดียวกับช่อง "รวม VAT" ในหน้าวางบิล/รับเงิน) · *BeforeVat = ก่อน VAT · transfer = เงินที่ลูกค้าต้องโอน (หลังหัก ณ ที่จ่าย)
+    const amount = round2(st.grossOutstanding);
+    const base = round2(st.outstanding);
     buckets[bucket] = round2(buckets[bucket] + amount);
     counts[bucket] += 1;
     total = round2(total + amount);
+    totalBeforeVat = round2(totalBeforeVat + base);
     invoiceCount += 1;
     // ลูกค้า = บริษัท (ไม่มีบริษัทใช้ชื่อโครงการ) · เทียบชื่อแบบเดียวกับทะเบียนลูกค้า (พิมพ์ต่างกันนิดหน่อยยังรวมกัน)
     const name = String(e.company || "").trim() || String(e.site || "").trim() || "ไม่ระบุลูกค้า";
     const key = normName(name) || name;
-    if (!byCustomer.has(key)) byCustomer.set(key, { key, name, customerIds: new Set(), total: 0, buckets: emptyBuckets(), maxOverdueDays: 0, invoices: [] });
+    if (!byCustomer.has(key)) byCustomer.set(key, { key, name, customerIds: new Set(), total: 0, totalBeforeVat: 0, buckets: emptyBuckets(), maxOverdueDays: 0, invoices: [] });
     const c = byCustomer.get(key);
     if (e.customerId) c.customerIds.add(String(e.customerId));
     c.total = round2(c.total + amount);
+    c.totalBeforeVat = round2(c.totalBeforeVat + base);
     c.buckets[bucket] = round2(c.buckets[bucket] + amount);
     c.maxOverdueDays = Math.max(c.maxOverdueDays, overdueDays);
     c.invoices.push({
@@ -60,21 +65,27 @@ function buildAging(events, now = new Date()) {
       invoiceSource: e.billing.invoiceSource || "",
       invoicedAt: e.billing.invoicedAt,
       dueAt: e.billing.dueAt,
-      net: round2(st.net),
-      paid: round2(st.paid),
+      net: round2(st.gross),
+      paid: round2(st.grossPaid),
       outstanding: amount,
+      netBeforeVat: round2(st.net),
+      paidBeforeVat: round2(st.paid),
+      outstandingBeforeVat: base,
+      transfer: round2(st.actualOutstanding),
       overdueDays,
       bucket,
       jobNo: e.jobNo || "",
       title: [e.title, e.system].filter(Boolean).join(" "),
       site: e.site || "",
       company: e.company || "",
+      responsiblePerson: String(e.responsiblePerson || e.team || "").trim(), // หน้าลูกหนี้: งานของใคร + กรองตามผู้รับผิดชอบ (ยังไม่มอบหมาย = หัวหน้าทีม)
+      responsiblePersonId: String((e.responsiblePerson ? e.responsiblePersonId : e.resPerson) || ""),
     });
   });
   const customers = [...byCustomer.values()]
     .map((c) => ({ ...c, customerIds: [...c.customerIds], invoices: c.invoices.sort((a, b) => b.overdueDays - a.overdueDays) }))
     .sort((a, b) => b.total - a.total);
-  return { asOf: now, buckets, counts, total, invoiceCount, customers, bucketDefs: BUCKETS.map(({ key, label }) => ({ key, label })) };
+  return { asOf: now, buckets, counts, total, totalBeforeVat, invoiceCount, customers, bucketDefs: BUCKETS.map(({ key, label }) => ({ key, label })) };
 }
 
 module.exports = { buildAging, bucketOf, BUCKETS };

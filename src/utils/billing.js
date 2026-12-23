@@ -59,6 +59,22 @@ function paidTotal(billing) {
 }
 
 /**
+ * 💰 (23 ธ.ค. 2569 ผู้ใช้: "บันทึกรับเงินไม่อยากให้บันทึกค่ารวม vat ให้เอาค่าก่อน vat เสมอ จะได้ไม่งง")
+ * net / paid / outstanding = "ก่อน VAT" (ตัวเลขเดียวกับหน้าจอ) · gross* = รวม VAT (รายงาน) · actual* = เงินที่โอนจริง
+ * ⚠️ payments[].amount ในฐานข้อมูลยังเป็นเงินที่โอนจริง (รวม VAT หลังหัก ณ ที่จ่าย) — ใบเสร็จ/รายงานภาษีใช้ยอดนั้น
+ * ⚠️ ต้องเหมือน da-app/src/shared/utils/billing.js
+ */
+function billAmounts(billing) {
+  const actual = round2(billing?.netAmount);
+  const base = round2(billing?.amountBeforeVat);
+  if (!(base > 0) || !(actual > 0)) return { base: actual, gross: actual, actual };
+  return { base, gross: round2(base + (Number(billing.vatAmount) || 0)), actual };
+}
+const scale = (amount, from, to) => (from > 0 ? round2((Number(amount) || 0) * (to / from)) : round2(amount));
+/** เงินที่โอนจริง → ยอดก่อน VAT */
+const toBeforeVat = (billing, amount) => { const a = billAmounts(billing); return scale(amount, a.actual, a.base); };
+
+/**
  * สรุปสถานะของใบวางบิลใบหนึ่ง
  *
  * ⚠️ สถานะเป็น "ค่าคำนวณ" เสมอ ไม่เก็บลงฐานข้อมูล — ถ้าเก็บไว้ วันไหนลืมอัปเดตตอนบันทึกรับเงิน
@@ -70,27 +86,30 @@ function paidTotal(billing) {
 function billingStatus(billing, now = new Date()) {
   if (!billing?.invoicedAt) return { state: "not_invoiced", label: "ยังไม่ได้วางบิล" };
 
-  const net = round2(billing.netAmount);
-  const paid = paidTotal(billing);
-  const outstanding = round2(net - paid);
+  const { base, gross, actual } = billAmounts(billing);
+  const actualPaid = paidTotal(billing);
+  const actualOutstanding = round2(actual - actualPaid);
+  const paid = scale(actualPaid, actual, base);
+  const grossPaid = scale(actualPaid, actual, gross);
+  const money = {
+    net: base, paid, outstanding: round2(base - paid),
+    gross, grossPaid, grossOutstanding: round2(gross - grossPaid),
+    actualNet: actual, actualPaid, actualOutstanding,
+  };
 
   // ⚠️ ต้องเทียบด้วย <= 0 ไม่ใช่ === 0 — ลูกค้าโอนเกินเศษสตางค์เกิดขึ้นจริง ถ้าเทียบเท่ากันเป๊ะ
   // ใบนั้นจะค้างอยู่ในสถานะ "ชำระบางส่วน" ตลอดกาลทั้งที่รับเงินครบแล้ว
-  if (net > 0 && outstanding <= 0) {
-    return { state: "paid", label: "ชำระครบแล้ว", net, paid, outstanding: 0 };
+  if (actual > 0 && actualOutstanding <= 0) {
+    return { state: "paid", label: "ชำระครบแล้ว", ...money, outstanding: 0, grossOutstanding: 0, actualOutstanding: 0 };
   }
 
   const due = billing.dueAt ? new Date(billing.dueAt) : null;
   const overdueDays = due ? Math.floor((now - due) / 86400000) : 0;
   if (due && overdueDays > 0) {
-    return {
-      state: "overdue",
-      label: `เลยกำหนดชำระ ${overdueDays} วัน`,
-      net, paid, outstanding, overdueDays,
-    };
+    return { state: "overdue", label: `เลยกำหนดชำระ ${overdueDays} วัน`, ...money, overdueDays };
   }
-  if (paid > 0) return { state: "partial", label: "ชำระบางส่วน", net, paid, outstanding };
-  return { state: "unpaid", label: "รอชำระ", net, paid, outstanding };
+  if (actualPaid > 0) return { state: "partial", label: "ชำระบางส่วน", ...money };
+  return { state: "unpaid", label: "รอชำระ", ...money };
 }
 
-module.exports = { round2, computeBillingAmounts, computeDueAt, paidTotal, billingStatus };
+module.exports = { round2, computeBillingAmounts, computeDueAt, paidTotal, billAmounts, toBeforeVat, billingStatus };
