@@ -13,7 +13,7 @@ const DAY = 86400000;
 const TH = 7 * 3600000;
 
 /** ตรงกับ REPORT_REASONS ฝั่ง da-app (shared/utils/reportInbox.js) */
-const REASONS = { quote: "ต้องเสนอราคา", customer: "รอลูกค้าตอบ", parts: "รออะไหล่", revisit: "ต้องเข้าซ้ำ", access: "รอลูกค้านัดวันเข้า", docs: "ให้ช่างส่งใบใหม่", other: "เรื่องอื่น" };
+const REASONS = { quote: "ต้องเสนอราคา", customer: "รอลูกค้า", parts: "รออะไหล่", revisit: "ต้องเข้าซ้ำ", access: "รอลูกค้านัดวันเข้า", docs: "ให้ช่างส่งใบใหม่", other: "เรื่องอื่น" };
 
 /** ตรวจข้อมูลที่หน้าจอส่งมา → { review } หรือ { error } */
 function parseReview(body = {}) {

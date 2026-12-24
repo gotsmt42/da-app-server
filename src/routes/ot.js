@@ -29,6 +29,7 @@ const verifyToken = require("../middleware/auth");
 const { waitingMine, WAIT_CAP } = require("../utils/waitingMine");
 const { can, titleOf, rankFilter, effectiveCapabilities, CAPABILITIES } = require("../config/roles");
 const { sendPushToUsers } = require("../services/PushNotify");
+const { splitOt } = require("../utils/otSplit");
 const holidaysData = require("../../data/thai-holidays-2026-2028.json");
 
 const router = express.Router();
@@ -136,28 +137,40 @@ const buildLines = async (raw, cfg) => {
     if (date > new Date(Date.now() + 31 * 86400000)) return { error: `${no}: วันที่ทำ OT ล่วงหน้าเกิน 1 เดือน` };
     // ไม่ระบุประเภท = เดาจากวันที่ (วันหยุดนักขัตฤกษ์/วันหยุดประจำสัปดาห์ → ทำงานวันหยุด หรือ OT วันหยุดถ้าเริ่มตั้งแต่ 17:30 เวลาเลิกงาน)
     // ✅ (27 ต.ค. 2569 ผู้ใช้: "เสาร์ อาทิตย์ คือทำงานวันหยุด") เสาร์/อาทิตย์เป็นวันหยุดเสมอ + วันที่ตั้งเพิ่มในองค์กร
-    const isHoliday = Boolean(HOLIDAYS[dayKey(date)]) || [0, 6, ...cfg.restDays].includes(moment(date).utcOffset(7).day());
-    const guessed = !isHoliday ? "workdayOT" : (toMin(l?.start) ?? 0) >= 17 * 60 + 30 ? "holidayOT" : "holidayWork";
+    const isOff = (d) => Boolean(HOLIDAYS[d]) || [0, 6, ...cfg.restDays].includes(new Date(`${d}T12:00:00Z`).getUTCDay());
+    const guessed = isOff(dayKey(date)) ? "holidayWork" : "workdayOT"; // ช่วงเวลาเป็นประเภทไหนแน่ splitOt คิดให้
     const type = OtRequest.OT_TYPES.includes(l?.type) ? l.type : guessed;
     const h = hoursOf(l?.start, l?.end, l?.breakMin);
     if (h.error) return { error: `${no}: ${h.error}` };
-    const multiplier = Number(cfg.multipliers[type]) || 1;
     const hourlyRate = money(wages.get(uid) || 0);
     const evs = idsOf(l).map((id) => evById.get(id)).filter(Boolean);
+    // ✅ (24 ธ.ค. 2569) ระบุวัน/เวลาเอง (แผนกที่ไม่มีงานในตาราง) — ไม่อิงงานต้องบอกว่าทำอะไร
+    if (!idsOf(l).length && !String(l?.task || "").trim()) return { error: `${no}: กรุณาพิมพ์งานที่ทำ OT` };
     const titleOf = (ev) => [ev.title, ev.system && !String(ev.title || "").includes(ev.system) ? ev.system : "", ev.site || ev.company].filter(Boolean).join(" · ");
-    lines.push({
-      person: { userId: uid, name: fullNameOf(u) },
-      date, type,
-      start: String(l.start).padStart(5, "0"), end: String(l.end).padStart(5, "0"),
-      breakMin: Math.max(Math.round(Number(l?.breakMin) || 0), 0),
-      hours: h.hours, multiplier, hourlyRate,
-      amount: money(h.hours * multiplier * hourlyRate),
-      eventId: evs[0] ? String(evs[0]._id) : "",
-      jobTitle: evs[0] ? titleOf(evs[0]) : "",
-      jobs: evs.map((ev) => ({ eventId: String(ev._id), jobTitle: titleOf(ev) })),
-      itemRef: String(l?.itemRef || "").replace(/[^\w-]/g, "").slice(0, 40),
-      task: String(l?.task || "").trim().slice(0, 300),
-      _span: [date.getTime() / 60000 + h.span[0], date.getTime() / 60000 + h.span[1]],
+    /**
+     * ✅ (24 ธ.ค. 2569 ผู้ใช้: "ทำงานวันหยุด 08.30 - 19.30 ควรจะคำนวณเป็น OT วันหยุดให้เองหลัง 17.30")
+     *    1 รายการที่กรอก → 1 บรรทัดต่อประเภท (utils/otSplit.js) · บรรทัดที่แยกจากรายการเดียวกันใช้ itemRef เดียวกัน
+     */
+    const parts = splitOt({ date: dayKey(date), start: String(l.start).padStart(5, "0"), end: String(l.end).padStart(5, "0"), type }, isOff);
+    parts.forEach((p, k) => {
+      const pDate = parseDay(p.date);
+      const ph = hoursOf(p.start, p.end, k ? 0 : l?.breakMin);
+      const multiplier = Number(cfg.multipliers[p.type]) || 1;
+      lines.push({
+        person: { userId: uid, name: fullNameOf(u) },
+        date: pDate, type: p.type,
+        start: p.start, end: p.end,
+        breakMin: k ? 0 : Math.max(Math.round(Number(l?.breakMin) || 0), 0),
+        hours: ph.hours, multiplier, hourlyRate,
+        amount: money(ph.hours * multiplier * hourlyRate),
+        eventId: evs[0] ? String(evs[0]._id) : "",
+        jobTitle: evs[0] ? titleOf(evs[0]) : "",
+        jobs: evs.map((ev) => ({ eventId: String(ev._id), jobTitle: titleOf(ev) })),
+        itemRef: String(l?.itemRef || "").replace(/[^\w-]/g, "").slice(0, 40) || (parts.length > 1 ? `s${Date.now().toString(36)}_${i}` : ""),
+        task: String(l?.task || "").trim().slice(0, 300),
+        _src: i, _day: date,
+        _span: [pDate.getTime() / 60000 + ph.span[0], pDate.getTime() / 60000 + ph.span[1]],
+      });
     });
   }
   /**
@@ -167,9 +180,9 @@ const buildLines = async (raw, cfg) => {
   for (let i = 0; i < lines.length; i += 1) {
     for (let j = i + 1; j < lines.length; j += 1) {
       const a = lines[i]; const b = lines[j];
-      if (a.person.userId !== b.person.userId || dayKey(a.date) !== dayKey(b.date)) continue;
+      if (a._src === b._src || a.person.userId !== b.person.userId || dayKey(a._day) !== dayKey(b._day)) continue; // ช่วงที่แยกจากรายการเดียวกัน = ไม่ใช่เบิกซ้ำ
       const same = a.jobs.find((x) => b.jobs.some((y) => y.eventId === x.eventId));
-      if (same) return { error: `งาน ${same.jobTitle} วันที่ ${dayKey(a.date)} อยู่ในรายการที่ ${i + 1} และ ${j + 1} ซ้ำกัน — 1 งานเบิก OT ได้วันละ 1 รายการ ลบรายการที่ซ้ำก่อน` };
+      if (same) return { error: `งาน ${same.jobTitle} วันที่ ${dayKey(a._day)} อยู่ในรายการที่ ${a._src + 1} และ ${b._src + 1} ซ้ำกัน — 1 งานเบิก OT ได้วันละ 1 รายการ ลบรายการที่ซ้ำก่อน` };
     }
   }
   // 🔒 คนเดียวกันห้ามมีช่วงเวลา OT ซ้อนกันในใบเดียว (กันยื่นชั่วโมงซ้ำ)
@@ -177,7 +190,7 @@ const buildLines = async (raw, cfg) => {
     for (let j = i + 1; j < lines.length; j += 1) {
       const a = lines[i]; const b = lines[j];
       if (a.person.userId === b.person.userId && a._span[0] < b._span[1] && b._span[0] < a._span[1]) {
-        return { error: `${a.person.name}: ช่วงเวลา OT แถวที่ ${i + 1} กับ ${j + 1} ซ้อนกัน` };
+        return { error: `${a.person.name}: ช่วงเวลา OT แถวที่ ${a._src + 1} กับ ${b._src + 1} ซ้อนกัน` };
       }
     }
   }
@@ -199,10 +212,13 @@ const crossDocOverlap = async (lines, excludeId) => {
   if (excludeId) q._id = { $ne: excludeId };
   const others = await OtRequest.find(q).select("docNo lines").lean();
   // 🔒 (25 พ.ย. 2569) งานเดียวกันวันเดียวกัน เบิกซ้ำคนละใบไม่ได้ — แก้ในใบเดิม หรือยกเลิกใบเดิมก่อน
+  // บรรทัดหลังเที่ยงคืนที่ระบบแยกออกมา = ของรายการวันก่อน ไม่ใช่การเบิกของวันนั้น (เวลาซ้อนกันตรวจแยกด้านล่าง)
+  const isAfterMidnight = (o, doc) => Boolean(o.itemRef) && o.start === "00:00" && doc.lines.some((x) => x.itemRef === o.itemRef && x.person.userId === o.person.userId && x.date < o.date);
   for (const doc of others) {
     for (const o of doc.lines) {
+      if (isAfterMidnight(o, doc)) continue;
       const oIds = (o.jobs?.length ? o.jobs.map((x) => x.eventId) : [o.eventId]).filter(Boolean);
-      const hit = lines.find((l) => l.person.userId === o.person.userId && dayKey(l.date) === dayKey(o.date) && l.jobs.some((x) => oIds.includes(x.eventId)));
+      const hit = lines.find((l) => l.person.userId === o.person.userId && dayKey(l._day) === dayKey(o.date) && l.jobs.some((x) => oIds.includes(x.eventId)));
       if (hit) {
         const job = hit.jobs.find((x) => oIds.includes(x.eventId));
         return `${hit.person.name} เบิก OT งาน ${job?.jobTitle || ""} วันที่ ${dayKey(o.date)} ไปแล้วในใบ ${doc.docNo} — 1 งานเบิกได้วันละ 1 รายการ (แก้ในใบเดิม หรือยกเลิกใบเดิมก่อน)`;
@@ -222,11 +238,12 @@ const crossDocOverlap = async (lines, excludeId) => {
 };
 
 const applyLines = (doc, lines) => {
-  doc.lines = lines.map(({ _span, ...l }) => l);
+  doc.lines = lines.map(({ _span, _src, _day, ...l }) => l);
   doc.memberIds = [...new Set(lines.map((l) => l.person.userId))];
   doc.totalHours = Math.round(lines.reduce((s, l) => s + l.hours, 0) * 100) / 100;
   doc.totalAmount = money(lines.reduce((s, l) => s + l.amount, 0));
-  const last = lines.reduce((m, l) => (l.date > m ? l.date : m), lines[0].date);
+  // รอบเดือน = วันที่กรอก (ไม่ใช่วันหลังเที่ยงคืนที่แยกออกมา — 31 ธ.ค. ข้ามคืนยังเป็นรอบ ธ.ค.)
+  const last = lines.reduce((m, l) => (l._day > m ? l._day : m), lines[0]._day);
   doc.period = moment(last).utcOffset(7).format("YYYY-MM");
 };
 
