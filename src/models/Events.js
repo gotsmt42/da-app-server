@@ -169,6 +169,15 @@ const eventSchema = new mongoose.Schema(
       resolution: { type: String, default: "" },
     }],
     followUpOpen: { type: Boolean, default: false, index: true },
+    /**
+     * ✅ (24 ธ.ค. 2569 ผู้ใช้: "เอาใบ Service Report … มาแสดงหน้านี้ … แก้ไขสถานะได้ เช่นงานนี้ยังต้องติดตามต่อ หรือไม่ต้อง เสร็จสิ้นแล้ว")
+     * ผลตรวจ Service Report ของงาน (หน้างานเข้า) — ทุกวันของงานเดียวกันค่าเดียวกัน · ไม่มีค่า = ยังไม่ตรวจ
+     * state: follow ต้องติดตามต่อ · done ไม่ต้องติดตามแล้ว · reason: ดู services/reportInbox.js
+     */
+    reportReview: {
+      type: new mongoose.Schema({ state: String, reason: String, note: String, nextAt: Date, by: String, byUserId: String, at: Date }, { _id: false }),
+      default: undefined,
+    },
 
     docNo: { type: String },
     company: { type: String },

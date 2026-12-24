@@ -8,6 +8,7 @@ const registerContracts = require("./contracts");
 const registerBilling = require("./billing");
 const registerCore = require("./core");
 const registerJobflow = require("./jobflow");
+const registerReports = require("./reports");
 
 /**
  * /api/events — router ของงานบนปฏิทิน
@@ -41,6 +42,7 @@ registerWorkflow(router);
 registerContracts(router);
 registerBilling(router);
 registerJobflow(router); // ✅ /:id/ack · /:id/follow-up — เซกเมนต์ 2 ชั้น ไม่ชนกับ core แต่ไว้ก่อน core ตามกติกา
+registerReports(router); // ✅ /report-inbox · /:id/report-review — ต้องก่อน core
 registerCore(router); // ⚠️ ต้องท้ายสุดเสมอ — ดูเหตุผลด้านบน
 
 module.exports = router;

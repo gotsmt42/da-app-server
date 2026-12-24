@@ -14,6 +14,7 @@ const { checkAndNotifyUnassignedDispatch } = require("./services/DispatchReminde
 const { checkAndNotifyOverdueAdvances, checkAndNotifyPendingExpenses, checkAndNotifyPendingDocs } = require("./services/ExpenseReminder");
 const { whenOn, sendFollowUpDigest } = require("./services/followUp");
 const { scheduleDaily } = require("./services/DailySchedule");
+const { checkAndNotifyReportFollowUps } = require("./services/reportInbox");
 const { checkAndNotifyMissingCheckout } = require("./services/CheckoutReminder");
 
 // ── แจ้งเตือนประจำวัน ────────────────────────────────────────────────────────
@@ -48,6 +49,7 @@ const NOTIFY_SLOTS = [
       // ✅ (20 ต.ค. 2569 ผู้ใช้: "เตือนช่างกันลืม") รับทราบแล้วแต่ยังไม่ยืนยันนัด (งานภายใน 3 วัน)
       { name: "งานใกล้ถึงยังไม่ยืนยันนัด", task: whenOn("confirm", checkAndNotifyUnconfirmedJobs) },
       { name: "งานใหม่ค้างเกิน 2 วัน", task: whenOn("intake", checkAndNotifyStalledIntake) },
+      { name: "ถึงกำหนดติดตามงาน (Service Report)", task: whenOn("report", checkAndNotifyReportFollowUps) },
       // (15 ต.ค. 2569) สรุปสัปดาห์ละครั้ง — ย้ายมาช่วงเช้า ให้เห็นตอนเริ่มงานวันจันทร์
       { name: "สัญญาใกล้หมดอายุ (ทุกจันทร์)", task: whenOn("contractExpiry", checkAndNotifyExpiringContracts) },
     ],
