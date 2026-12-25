@@ -7,7 +7,7 @@ const { SUPERVISOR_ROLES, DEPARTMENT, effectiveCapabilities, normalizeRank } = r
 const followUp = require("./followUp");
 const NotifyLog = require("../models/NotifyLog");
 const { billingStatus } = require("../utils/billing");
-const { DEFAULT_INTERVAL_MONTHS, totalRoundsOf, roundLabelOf } = require("../utils/contractVisits");
+const { DEFAULT_INTERVAL_MONTHS, totalRoundsOf, roundLabelOf, contractYearStartOf } = require("../utils/contractVisits");
 const { formatThai } = require("../utils/thaiDate");
 
 // จำนวนวันที่ถือว่าค้าง/ต้องส่งต่อ ตั้งได้ที่หน้า "กฎการเตือนงานค้าง" (config/notifyRules.js) — เกิน 2 สัปดาห์ = หนัก (isSevereDays ฝั่งหน้าจอ)
@@ -258,11 +258,13 @@ async function checkAndNotifyOverdueContracts() {
         const d = v.end ? moment(v.end).subtract(v.allDay ? 1 : 0, "days") : moment(v.start);
         return !latest || d.isAfter(latest) ? d : latest;
       }, null);
-      const dueDate = lastVisitDate.clone().add(Number(head.intervalMonths) || DEFAULT_INTERVAL_MONTHS, "months");
-      const monthsUntilDue = dueDate.clone().utcOffset(7 * 60).startOf("month").diff(thisMonth, "months");
-      if (monthsUntilDue > 1) return;
       let nextRound = 1;
       while (usedRounds.has(String(nextRound))) nextRound += 1;
+      const byInterval = lastVisitDate.clone().add(Number(head.intervalMonths) || DEFAULT_INTERVAL_MONTHS, "months");
+      const yearStart = contractYearStartOf(nextRound, head); // ครั้งแรกของปีถัดไป ครบกำหนดก่อนปีสัญญานั้นเริ่มไม่ได้
+      const dueDate = yearStart && byInterval.isBefore(yearStart) ? moment(yearStart) : byInterval;
+      const monthsUntilDue = dueDate.clone().utcOffset(7 * 60).startOf("month").diff(thisMonth, "months");
+      if (monthsUntilDue > 1) return;
       const item = {
         visits: sorted,
         site: head.site || head.company || head.contractNo || "สัญญา",

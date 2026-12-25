@@ -62,4 +62,19 @@ const roundLabelOf = (t, c) => {
   return `ครั้งที่ ${inYear}/${per}${year ? ` - ${year}` : ""}`;
 };
 
-module.exports = { DEFAULT_INTERVAL_MONTHS, MAX_CONTRACT_YEARS, contractYearsOf, totalRoundsOf, perYearOf, roundLabelOf };
+/**
+ * วันเริ่มของ "ปีสัญญา" ที่ครั้งที่ n อยู่ — null = ปีแรก / ไม่มีวันเริ่มสัญญา / สัญญาปีเดียว
+ * ✅ (25 ธ.ค. 2569) ครั้งแรกของปีที่ 2 ต้องไม่ถูกเตือนก่อนปีที่ 2 เริ่ม (ตรงกับ nextVisitOverdueInfo ฝั่งแอป)
+ */
+const contractYearStartOf = (t, c) => {
+  const per = perYearOf(c);
+  const n = Number(t);
+  const start = c && c.contractStart ? new Date(c.contractStart) : null;
+  if (!per || !Number.isInteger(n) || contractYearsOf(c) <= 1 || !start || Number.isNaN(start.getTime())) return null;
+  const yearIdx = Math.ceil(n / per);
+  if (yearIdx <= 1) return null;
+  start.setFullYear(start.getFullYear() + yearIdx - 1);
+  return start;
+};
+
+module.exports = { contractYearStartOf, DEFAULT_INTERVAL_MONTHS, MAX_CONTRACT_YEARS, contractYearsOf, totalRoundsOf, perYearOf, roundLabelOf };
