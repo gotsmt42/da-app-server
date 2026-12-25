@@ -183,6 +183,9 @@ const salesDocSchema = new mongoose.Schema(
     paymentTerms: { type: String, default: "" },   // เงื่อนไขการชำระ / การยืนราคา
     paymentInfo: { type: String, default: "" },    // ช่องทางชำระเงิน (บัญชีธนาคาร)
     internalNote: { type: String, default: "" },   // บันทึกภายใน (ไม่พิมพ์)
+    // 📎 (25 ธ.ค. 2569 ผู้ใช้: "ให้อัพไฟล์เอกสารที่อัพในโน๊ตได้ด้วย เผื่อเป็นหลักฐาน") ไฟล์แนบของบันทึกภายใน — ไม่พิมพ์ ไม่ส่งลูกค้า
+    //    แยกจาก files (ตัวเอกสารภายนอกเอง)
+    noteFiles: { type: [fileSchema], default: [] },
 
     // เอกสารภายนอก (source = external)
     externalNo: { type: String, default: "" },

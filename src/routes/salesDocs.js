@@ -989,6 +989,58 @@ router.put("/:id/internal-note", verifyToken, async (req, res) => {
   }
 });
 
+/** อัปโหลดไฟล์เดียวขึ้น Cloudinary → ข้อมูลไฟล์ที่เก็บในเอกสาร */
+async function storeFile(f, folder, by) {
+  const originalName = Buffer.from(f.originalname, "latin1").toString("utf8");
+  const isImage = ["image/jpeg", "image/png", "image/webp"].includes(f.mimetype);
+  const safe = originalName.replace(/[^\w\-.]/g, "_");
+  const r = await new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({ resource_type: isImage ? "image" : "raw", folder, public_id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${isImage ? safe.replace(/\.[^.]+$/, "") : safe}` }, (e, u) => (e ? reject(e) : resolve(u)));
+    streamifier.createReadStream(f.buffer).pipe(stream);
+  });
+  return { fileName: originalName, fileUrl: r.secure_url, fileType: f.mimetype, uploadedByName: by };
+}
+// 📎 (25 ธ.ค. 2569 ผู้ใช้: "ให้อัพไฟล์เอกสารที่อัพในโน๊ตได้ด้วย เผื่อเป็นหลักฐาน")
+//    ไฟล์แนบของบันทึกภายใน — แนบ/ลบได้ทุกสถานะเหมือนตัวบันทึก (ไม่กระทบเอกสาร/ยอด)
+const NOTE_FILES_MAX = 20;
+router.post("/:id/note-files", verifyToken, upload.array("files", 10), async (req, res) => {
+  try {
+    const doc = await SalesDoc.findById(req.params.id);
+    if (!doc) return res.status(404).json({ message: "ไม่พบเอกสาร" });
+    if (!canTouch(req, doc)) return res.status(403).json({ message: "ไม่มีสิทธิ์แก้เอกสารนี้" });
+    const list = req.files || [];
+    if (!list.length) return res.status(400).json({ message: "เลือกไฟล์" });
+    if ((doc.noteFiles || []).length + list.length > NOTE_FILES_MAX) return res.status(400).json({ message: `แนบได้ไม่เกิน ${NOTE_FILES_MAX} ไฟล์ต่อเอกสาร` });
+    const added = [];
+    // eslint-disable-next-line no-await-in-loop -- ทีละไฟล์ กันหน่วยความจำพุ่ง
+    for (const f of list) added.push(await storeFile(f, "sales-docs/notes", actorName(req.user)));
+    doc.noteFiles.push(...added);
+    pushLog(doc, req, "edited", `แนบไฟล์ในบันทึกภายใน ${added.map((f) => f.fileName).join(", ")}`.slice(0, 300));
+    await doc.save();
+    res.json({ doc: await out(doc) });
+  } catch (err) {
+    console.error("❌ แนบไฟล์บันทึกภายในไม่สำเร็จ:", err);
+    res.status(500).json({ message: "แนบไฟล์ไม่สำเร็จ" });
+  }
+});
+router.delete("/:id/note-files/:fileId", verifyToken, async (req, res) => {
+  try {
+    const doc = await SalesDoc.findById(req.params.id);
+    if (!doc) return res.status(404).json({ message: "ไม่พบเอกสาร" });
+    if (!canTouch(req, doc)) return res.status(403).json({ message: "ไม่มีสิทธิ์แก้เอกสารนี้" });
+    const hit = (doc.noteFiles || []).find((f) => String(f._id) === String(req.params.fileId));
+    if (!hit) return res.status(404).json({ message: "ไม่พบไฟล์นี้" });
+    const name = hit.fileName;
+    doc.noteFiles.pull(hit._id);
+    pushLog(doc, req, "edited", `ลบไฟล์ในบันทึกภายใน ${name}`.slice(0, 300));
+    await doc.save();
+    res.json({ doc: await out(doc) });
+  } catch (err) {
+    console.error("❌ ลบไฟล์บันทึกภายในไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ลบไฟล์ไม่สำเร็จ" });
+  }
+});
+
 router.post("/:id/issue", verifyToken, async (req, res) => {
   try {
     const doc = await SalesDoc.findById(req.params.id);

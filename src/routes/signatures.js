@@ -20,6 +20,7 @@ const SignatureImage = require("../models/SignatureImage");
 const User = require("../models/User");
 const verifyToken = require("../middleware/auth");
 const { can, normalizeRank } = require("../config/roles");
+const { MAX_SIGNATURES, itemsOf, addItem, replaceCurrent, patchItem, removeItem } = require("../utils/signatureItems");
 
 const router = express.Router();
 
@@ -68,6 +69,20 @@ const view = (sig, img) => ({
   updatedAt: sig.updatedAt,
 });
 
+/** ลายเซ็นที่ใช้อยู่ + ทุกแบบของเจ้าตัว (พร้อมรูป) */
+const fullView = async (sig) => {
+  if (!sig) return null;
+  const items = itemsOf(sig);
+  const rows = await SignatureImage.find({ hash: { $in: items.map((i) => i.hash) } }).lean();
+  const by = new Map(rows.map((r) => [r.hash, r]));
+  return {
+    ...view(sig, by.get(sig.hash)),
+    max: MAX_SIGNATURES,
+    items: items.filter((i) => by.has(i.hash)).map((i) => ({ hash: i.hash, name: i.name, method: i.method, addedAt: i.addedAt, image: by.get(i.hash).image, width: by.get(i.hash).width, height: by.get(i.hash).height, current: i.hash === sig.hash })),
+  };
+};
+const actorOf = (req) => ({ userId: String(req.userId), name: String(req.user?.fname || req.user?.username || "").trim() });
+
 /**
  * เก็บรูปลายเซ็นลงคลัง (dedup ด้วย hash) แล้วคืน hash
  * ⚠️ ใช้ทั้งที่นี่และตอนผนึกลงเอกสาร — เอกสารเก็บแค่ hash ไม่ได้ถือสำเนารูป
@@ -89,9 +104,7 @@ router.get("/me", verifyToken, async (req, res) => {
   res.set("Vary", "Authorization");
   try {
     const sig = await Signature.findOne({ userId: String(req.userId) }).lean();
-    if (!sig) return res.json({ signature: null });
-    const img = await SignatureImage.findOne({ hash: sig.hash }).lean();
-    res.json({ signature: view(sig, img) });
+    res.json({ signature: await fullView(sig) });
   } catch (err) {
     console.error("❌ ดึงลายเซ็นไม่สำเร็จ:", err);
     res.status(500).json({ message: "ดึงลายเซ็นไม่สำเร็จ" });
@@ -115,17 +128,72 @@ router.put("/me", verifyToken, async (req, res) => {
     const userId = String(req.userId);
     const hash = await storeImage(userId, img);
     const method = req.body.method === "upload" ? "upload" : "draw";
-    const me = { userId, name: String(req.user?.fname || req.user?.username || "").trim() };
+    const now = new Date();
+    const next = replaceCurrent(await Signature.findOne({ userId }).lean(), { hash, method, consentAt: now, addedAt: now });
     const sig = await Signature.findOneAndUpdate(
       { userId },
-      { $set: { hash, method, consentAt: new Date(), setBy: me } },
+      { $set: { hash, items: next.items, method, consentAt: now, setBy: actorOf(req) } },
       { new: true, upsert: true, setDefaultsOnInsert: true }
     ).lean();
-    const stored = await SignatureImage.findOne({ hash }).lean();
-    res.json({ signature: view(sig, stored) });
+    res.json({ signature: await fullView(sig) });
   } catch (err) {
     console.error("❌ บันทึกลายเซ็นไม่สำเร็จ:", err);
     res.status(500).json({ message: "บันทึกลายเซ็นไม่สำเร็จ" });
+  }
+});
+
+/**
+ * ✅ (25 ธ.ค. 2569 ผู้ใช้: "อัพลายเซ็นได้หลายลายเซ็น และให้เลือกได้ว่าจะเอาลายเซ็นไหนในเอกสาร")
+ *    POST   /me/items         เพิ่มแบบใหม่ (ต้องยินยอมทุกแบบ) แล้วใช้แบบนั้นเลย
+ *    PATCH  /me/items/:hash   { use: true } = เลือกใช้แบบนี้ · { name } = ตั้งชื่อ
+ *    DELETE /me/items/:hash   ลบแบบนี้ (เอกสารที่ลงนามไปแล้วไม่เปลี่ยน)
+ * 🔒 แก้ได้เฉพาะของตัวเอง และเลือกได้เฉพาะแบบที่ตัวเองเพิ่มไว้ (patchItem ปฏิเสธ hash อื่น)
+ */
+router.post("/me/items", verifyToken, async (req, res) => {
+  res.set("Cache-Control", "no-store, private");
+  try {
+    if (req.body.consent !== true && req.body.consent !== "true") return res.status(400).json({ message: "กรุณายอมรับเงื่อนไขการใช้ลายเซ็นอิเล็กทรอนิกส์ก่อน" });
+    const img = readImage(req.body.image);
+    if (img.error) return res.status(400).json({ message: img.error });
+    const userId = String(req.userId);
+    const now = new Date();
+    const method = req.body.method === "upload" ? "upload" : "draw";
+    const next = addItem(await Signature.findOne({ userId }).lean(), { hash: sha256(img.image), name: req.body.name, method, consentAt: now, addedAt: now });
+    if (next.error) return res.status(409).json({ message: next.error });
+    await storeImage(userId, img);
+    const sig = await Signature.findOneAndUpdate({ userId }, { $set: { hash: next.hash, items: next.items, method, consentAt: now, setBy: actorOf(req) } }, { new: true, upsert: true, setDefaultsOnInsert: true }).lean();
+    res.status(201).json({ signature: await fullView(sig) });
+  } catch (err) {
+    console.error("❌ เพิ่มลายเซ็นไม่สำเร็จ:", err);
+    res.status(500).json({ message: "บันทึกลายเซ็นไม่สำเร็จ" });
+  }
+});
+router.patch("/me/items/:hash", verifyToken, async (req, res) => {
+  res.set("Cache-Control", "no-store, private");
+  try {
+    const userId = String(req.userId);
+    const cur = await Signature.findOne({ userId }).lean();
+    const next = patchItem(cur, String(req.params.hash), { name: req.body.name, use: req.body.use === true });
+    if (next.error) return res.status(404).json({ message: next.error });
+    const sig = await Signature.findOneAndUpdate({ userId }, { $set: { hash: next.hash, items: next.items } }, { new: true }).lean();
+    res.json({ signature: await fullView(sig) });
+  } catch (err) {
+    console.error("❌ เลือกลายเซ็นไม่สำเร็จ:", err);
+    res.status(500).json({ message: "เลือกลายเซ็นไม่สำเร็จ" });
+  }
+});
+router.delete("/me/items/:hash", verifyToken, async (req, res) => {
+  res.set("Cache-Control", "no-store, private");
+  try {
+    const userId = String(req.userId);
+    const next = removeItem(await Signature.findOne({ userId }).lean(), String(req.params.hash));
+    if (next.error) return res.status(404).json({ message: next.error });
+    if (!next.hash) { await Signature.deleteOne({ userId }); return res.json({ signature: null }); }
+    const sig = await Signature.findOneAndUpdate({ userId }, { $set: { hash: next.hash, items: next.items } }, { new: true }).lean();
+    res.json({ signature: await fullView(sig) });
+  } catch (err) {
+    console.error("❌ ลบลายเซ็นไม่สำเร็จ:", err);
+    res.status(500).json({ message: "ลบลายเซ็นไม่สำเร็จ" });
   }
 });
 

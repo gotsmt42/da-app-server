@@ -34,7 +34,14 @@ const TOOL = {
       docNo: { type: "string", description: "เลขที่เอกสาร คัดลอกตรงตามที่พิมพ์ ไม่พบให้ใส่ค่าว่าง" },
       docDate: { type: "string", description: "วันที่เอกสาร YYYY-MM-DD (พ.ศ. ลบ 543) ไม่พบให้ใส่ค่าว่าง" },
       customerName: { type: "string", description: "ชื่อลูกค้า/ผู้รับใบเสนอราคา (เรียน/ถึง/Customer) ไม่ใช่ผู้ขาย ไม่พบให้ใส่ค่าว่าง" },
-      projectName: { type: "string", description: "ชื่อโครงการ/สถานที่/ชื่องาน ไม่พบให้ใส่ค่าว่าง" },
+      customerAddress: { type: "string", description: "ที่อยู่ของลูกค้าเต็มตามที่พิมพ์ บรรทัดเดียว (เลขที่ ถนน แขวง/ตำบล เขต/อำเภอ จังหวัด รหัสไปรษณีย์) ไม่ใช่ที่อยู่ผู้ขาย ไม่พบให้ใส่ค่าว่าง" },
+      customerTaxId: { type: "string", description: "เลขประจำตัวผู้เสียภาษีของลูกค้า 13 หลัก ไม่ใช่ของผู้ขาย ไม่พบให้ใส่ค่าว่าง" },
+      customerBranch: { type: "string", description: "สาขาของลูกค้า เช่น สำนักงานใหญ่ หรือ สาขาที่ 00001 ไม่พบให้ใส่ค่าว่าง" },
+      customerContact: { type: "string", description: "ชื่อผู้ติดต่อฝั่งลูกค้า (เรียนคุณ/Attn) ไม่ใช่พนักงานขาย ไม่พบให้ใส่ค่าว่าง" },
+      customerTel: { type: "string", description: "เบอร์โทรของลูกค้า ไม่ใช่ของผู้ขาย ไม่พบให้ใส่ค่าว่าง" },
+      customerEmail: { type: "string", description: "อีเมลของลูกค้า ไม่ใช่ของผู้ขาย ไม่พบให้ใส่ค่าว่าง" },
+      projectName: { type: "string", description: "ชื่อโครงการ/อาคาร/สถานที่ที่จะทำงาน ไม่ใช่ชื่อบริษัทลูกค้า ไม่พบให้ใส่ค่าว่าง" },
+      projectAddress: { type: "string", description: "ที่อยู่ของโครงการ/สถานที่ทำงาน ถ้าพิมพ์แยกจากที่อยู่ลูกค้า ไม่พบหรือเป็นที่เดียวกันให้ใส่ค่าว่าง" },
       items: {
         type: "array",
         description: "ทุกบรรทัดที่มีราคา เรียงตามเอกสาร ห้ามข้าม ห้ามรวมบรรทัด",
@@ -62,7 +69,7 @@ const TOOL = {
       confidence: { type: "string", enum: ["high", "medium", "low"] },
       note: { type: "string", description: "สิ่งที่ควรให้คนตรวจซ้ำ (ภาษาไทยสั้นๆ) เช่น ตัวเลขเบลอ หน้าขาด" },
     },
-    required: ["isQuotation", "sellerName", "docNo", "docDate", "customerName", "projectName", "items", "subtotal", "billDiscount", "pricesIncludeVat", "hasVat", "vatRate", "vatAmount", "grandTotal", "confidence", "note"],
+    required: ["isQuotation", "sellerName", "docNo", "docDate", "customerName", "customerAddress", "customerTaxId", "customerBranch", "customerContact", "customerTel", "customerEmail", "projectName", "projectAddress", "items", "subtotal", "billDiscount", "pricesIncludeVat", "hasVat", "vatRate", "vatAmount", "grandTotal", "confidence", "note"],
   },
 };
 
@@ -76,13 +83,17 @@ const SYSTEM = `คุณคือผู้ช่วยฝ่ายขายข�
 - ตัวเลขต้องเป็นตัวที่พิมพ์อยู่บนเอกสาร ห้ามเดาตัวที่มองไม่ชัด (ใส่ 0 แล้วบอกใน note)
 - บรรทัดที่แยกราคาค่าของกับค่าแรง ให้ unitPrice = ค่าของ + ค่าแรง ต่อหน่วย และ amount = จำนวนเงินรวมของบรรทัด
 - ยอดรวม/ส่วนลด/VAT/ยอดสุทธิ ไม่ใช่รายการ ห้ามใส่ใน items
-- ลูกค้าคือฝั่งผู้รับใบเสนอราคา ไม่ใช่บริษัทผู้ออกเอกสาร
+- ลูกค้าคือฝั่งผู้รับใบเสนอราคา ไม่ใช่บริษัทผู้ออกเอกสาร — ที่อยู่ เลขผู้เสียภาษี เบอร์โทร อีเมล ของผู้ออกเอกสาร (หัว/ท้ายกระดาษ) ห้ามใส่เป็นของลูกค้า
+- ที่อยู่คัดลอกให้ครบตามที่พิมพ์ รวมเป็นบรรทัดเดียว
 - ปี พ.ศ. ลบ 543 ให้เป็น ค.ศ.`;
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100 + Number.EPSILON) / 100;
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const money = (n) => Number(n || 0).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const str = (v, max = 500) => String(v ?? "").trim().slice(0, max);
+const oneLine = (v, max) => str(String(v ?? "").replace(/\s+/g, " "), max);
+/** เลขผู้เสียภาษีต้องครบ 13 หลัก — ไม่ครบ = อ่านพลาด ปล่อยว่างให้คนกรอก */
+const taxIdOf = (v) => { const d = String(v ?? "").replace(/\D/g, ""); return d.length === 13 ? d : ""; };
 
 /** ไฟล์ที่อัปโหลด (multer memory) → content block ของ Claude */
 function blockOf(file) {
@@ -133,6 +144,12 @@ function verify(raw) {
     sellerName: str(raw.sellerName, 200), docNo: str(raw.docNo, 60),
     docDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.docDate || "")) ? raw.docDate : "",
     customerName: str(raw.customerName, 200), projectName: str(raw.projectName, 200),
+    // 📍 (25 ธ.ค. 2569 ผู้ใช้: "ชื่อที่อยู่ของโครงการลูกค้าที่อัพมาในใบเสนอราคาต้น ให้กรอกลงเองให้สมบูรณ์") ข้อมูลลูกค้าครบชุดจากไฟล์
+    customer: {
+      address: oneLine(raw.customerAddress, 600), taxId: taxIdOf(raw.customerTaxId), branch: str(raw.customerBranch, 100),
+      contact: str(raw.customerContact, 150), tel: str(raw.customerTel, 60), email: /^\S+@\S+\.\S+$/.test(str(raw.customerEmail, 150)) ? str(raw.customerEmail, 150) : "",
+    },
+    projectAddress: oneLine(raw.projectAddress, 300),
     items, sum, subtotal, billDiscount, pricesIncludeVat: Boolean(raw.pricesIncludeVat), hasVat, vatRate, vatAmount, grandTotal,
     confidence: ["high", "medium", "low"].includes(raw.confidence) ? raw.confidence : "",
     note: str(raw.note, 400), issues,

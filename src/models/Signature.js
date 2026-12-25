@@ -20,8 +20,13 @@ const mongoose = require("../db");
 const signatureSchema = new mongoose.Schema(
   {
     userId: { type: String, required: true, unique: true, index: true },
-    /** sha256 ของ dataURL รูปลายเซ็น — ชี้ไปที่ SignatureImage.hash */
+    /** sha256 ของ dataURL รูปลายเซ็นที่ "เลือกใช้อยู่" — ชี้ไปที่ SignatureImage.hash */
     hash: { type: String, required: true },
+    /** ✅ (25 ธ.ค. 2569) ลายเซ็นทั้งหมดของคนนี้ (หลายแบบ) — กติกาอยู่ที่ utils/signatureItems.js · แถวเก่าไม่มี = มีแบบเดียวคือ hash */
+    items: {
+      type: [{ _id: false, hash: { type: String, required: true }, name: { type: String, default: "" }, method: { type: String, default: "draw" }, consentAt: { type: Date, default: null }, addedAt: { type: Date, default: null } }],
+      default: undefined,
+    },
     /** ผู้ใช้กดยอมรับว่าจะใช้ลายเซ็นนี้แทนการเซ็นด้วยมือเมื่อใด (หลักฐานความยินยอม) */
     consentAt: { type: Date, default: Date.now },
     /** "draw" = วาดเอง · "upload" = อัปโหลดรูปลายเซ็น — เก็บไว้เพื่อตรวจย้อนหลัง */
