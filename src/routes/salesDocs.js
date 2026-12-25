@@ -533,7 +533,7 @@ router.get("/jobs", verifyToken, async (req, res) => {
   try {
     if (!canManage(req) && !can(req.user, "createSalesPlan")) return res.status(403).json({ message: "ไม่มีสิทธิ์" });
     const q = clean(req.query.q, 80) || clean(req.query.customer, 80);
-    const filter = { isHoliday: { $ne: true }, cancelledAt: null };
+    const filter = { isHoliday: { $ne: true }, cancelledAt: null, $nor: [{ quoteOnly: true, quotationStatus: "cancelled" }] };
     const dOf = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? new Date(`${v}T00:00:00+07:00`) : null);
     const from = dOf(req.query.from);
     const toD = dOf(req.query.to);

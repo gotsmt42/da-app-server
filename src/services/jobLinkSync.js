@@ -33,7 +33,7 @@ async function groupRows(eventId) {
   if (!ev) return [];
   const filter = ev.jobGroupId ? { jobGroupId: ev.jobGroupId } : { _id: ev._id };
   return CalendarEvent.find(filter)
-    .select("_id jobGroupId jobNo quotationStatus quotationLinked quotationFiles quotationNo quotationAmount quotationDate quotationValidUntil quotationVatIncluded quotationSentAt quotationDecisionBy quotationDecisionRequest quotationRevisions.at billing salesDocLinks")
+    .select("_id jobGroupId jobNo quotationStatus quotationLinked quotationFiles quotationNo quotationAmount quotationDate quotationValidUntil quotationVatIncluded quotationSentAt quotationDecisionBy quotationDecisionRequest quotationCancel.at quotationRevisions.at billing salesDocLinks")
     .lean();
 }
 
@@ -48,7 +48,7 @@ function quotationSet(rows, qts, now) {
     $set.quotationLinked = false;
     if (!files) {
       Object.assign($set, { quotationNo: "", quotationAmount: null, quotationDate: null, quotationValidUntil: null });
-      if (cur.quotationStatus === "sent" || cur.quotationDecisionBy === SYNC_BY) {
+      if (cur.quotationStatus === "sent" || (cur.quotationDecisionBy === SYNC_BY && cur.quotationStatus !== "cancelled")) {
         Object.assign($set, { quotationStatus: null, quotationSentAt: null, quotationDecisionAt: null, quotationDecisionBy: null, quotationDecisionNote: "", quotationApprovedNos: [], quotationApprovedAmount: null, quotationDecisionApprovedBy: "", quotationDecisionApprovedAt: null });
       }
       log.push("ยกเลิกการผูกใบเสนอราคาในระบบ");
@@ -89,6 +89,9 @@ function quotationSet(rows, qts, now) {
     quotationDecisionAt: null, quotationDecisionBy: null, quotationDecisionNote: "", quotationPoNo: "",
     quotationApprovedNos: [], quotationApprovedAmount: null, quotationDecisionApprovedBy: "", quotationDecisionApprovedAt: null,
   });
+  // 🐛 (25 ธ.ค. 2569 ผู้ใช้: "ทำไมบางตัวยกเลิกไม่ได้") ยกเลิกแล้ว = คงไว้ — เดิมใบที่อนุมัติ/ปฏิเสธในเอกสารขาย
+  //    ถูกตั้งผลกลับทุกครั้งที่เอกสารของงานเปลี่ยน · เปลี่ยนเฉพาะเมื่อลูกค้าตอบใหม่ "หลัง" วันที่ยกเลิก
+  if (st === "cancelled" && ![...approved, ...(allRejected ? qts : [])].some((q) => t(q.decidedAt) > t(cur.quotationCancel?.at))) return { $set, log };
   if (approved.length && st !== "approved") {
     Object.assign($set, decided("approved", approved, `อนุมัติที่ใบเสนอราคา ${approved.map((q) => q.docNumber).join(", ")}`));
     log.push(`ลูกค้าอนุมัติใบเสนอราคา ${approved.map((q) => q.docNumber).join(", ")} (ตามเอกสารขาย)`);

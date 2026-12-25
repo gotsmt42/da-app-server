@@ -586,6 +586,13 @@ module.exports = (router) => {
   });
 
   // ✅ ผลใบเสนอราคา (ได้งาน/ไม่ได้งาน) — ใช้ทั้งแอดมินบันทึกเอง และอนุมัติตามคำขอ
+  const requestLabel = (r) => (r.action === "approve" ? "ได้งาน" : r.action === "cancel" ? "ยกเลิกใบนี้" : "ไม่ได้งาน");
+  const requestName = (r) => (r.action === "cancel" ? "คำขอยกเลิกใบเสนอราคา" : `คำขอบันทึกผล "${requestLabel(r)}"`);
+  // ยกเลิกใบเสนอราคา (แอดมินกดเอง / อนุมัติตามคำขอ) — เก็บสถานะเดิมไว้กู้คืน
+  const applyCancel = (reason, by, byId, prevStatus, now) => ({
+    quotationStatus: "cancelled", quotationNextFollowUpAt: null, quotationDecisionRequest: null,
+    quotationCancel: { reason, by, byId: String(byId), at: now, prevStatus: prevStatus || null },
+  });
   const applyDecision = (d, decidedBy, approvedBy, now) => ({
     quotationStatus: d.action === "approve" ? "approved" : "rejected",
     quotationDecisionAt: d.decidedAt || now, quotationDecisionBy: decidedBy,
@@ -676,7 +683,8 @@ module.exports = (router) => {
       const $set = {};
       let detail = "";
       if (b.cancel) {
-        if (ev.quotationStatus === "approved" && !isFinance) return res.status(403).json({ message: "ใบที่ได้งานแล้ว ยกเลิกได้เฉพาะฝ่ายบริหาร/การเงิน" });
+        // 🔒 ยกเลิกได้เฉพาะแอดมินขึ้นไป (กติกาเดียวกับ PUT /:id/quotation action=cancel ที่หน้าเว็บใช้แล้ว — กู้คืนได้)
+        if (!isFinance) return res.status(403).json({ message: "ยกเลิกใบเสนอราคาได้เฉพาะแอดมินขึ้นไป" });
         $set.cancelledAt = new Date(); $set.cancelledBy = actorName; $set.cancelReason = str(b.reason, 300) || "ยกเลิกใบเสนอราคา";
         detail = `ยกเลิกใบเสนอราคาแยก — ${$set.cancelReason}`;
       } else {
@@ -815,7 +823,7 @@ module.exports = (router) => {
           const label = action === "approve" ? "ได้งาน" : "ไม่ได้งาน";
           if (!isFinance) {
             // ✅ ไม่ใช่แอดมิน = ส่งคำขอ รออนุมัติ — สถานะใบยังไม่เปลี่ยน (ยังนับติดตามต่อ)
-            if (anchor.quotationDecisionRequest?.action) return res.status(409).json({ message: "มีคำขอบันทึกผลรออนุมัติอยู่แล้ว — ยกเลิกคำขอเดิมก่อน" });
+            if (anchor.quotationDecisionRequest?.action) return res.status(409).json({ message: "มีคำขอรออนุมัติอยู่แล้ว — ยกเลิกคำขอเดิมก่อน" });
             $set.quotationDecisionRequest = { ...decision, by: actorName, byId: String(req.userId), at: now };
             log = ["quotation_decision_requested", `ขอบันทึกผล "${label}" — รอแอดมินอนุมัติ${decision.poNo ? ` (PO ${decision.poNo})` : ""}${partText(decision)}${note ? ` · ${note}` : ""}`];
             pushAfter = () => sendPushToRoles(financeRanks(), {
@@ -844,9 +852,17 @@ module.exports = (router) => {
           // ✅ แอดมินพิจารณาคำขอบันทึกผล
           if (!isFinance) return res.status(403).json({ message: "อนุมัติผลใบเสนอราคาได้เฉพาะฝ่ายบริหาร/การเงิน" });
           const r = anchor.quotationDecisionRequest;
-          if (!r?.action) return res.status(409).json({ message: "ไม่มีคำขอบันทึกผลที่รออนุมัติ (อาจถูกยกเลิกหรืออนุมัติไปแล้ว)" });
-          const label = r.action === "approve" ? "ได้งาน" : "ไม่ได้งาน";
-          if (action === "approveRequest") {
+          if (!r?.action) return res.status(409).json({ message: "ไม่มีคำขอที่รออนุมัติ (อาจถูกยกเลิกหรืออนุมัติไปแล้ว)" });
+          const label = requestLabel(r);
+          if (action === "approveRequest" && r.action === "cancel") {
+            Object.assign($set, applyCancel(str(r.note, 300), actorName, req.userId, anchor.quotationStatus, now));
+            log = ["quotation_cancelled", `อนุมัติยกเลิกใบเสนอราคา ตามคำขอของ ${r.by || "-"} — ${str(r.note, 300)}`];
+            pushAfter = () => r.byId && sendPushToUsers([r.byId], {
+              title: "✅ อนุมัติยกเลิกใบเสนอราคาแล้ว",
+              body: `${[anchor.company, anchor.site].filter(Boolean).join(" · ")}${anchor.quotationNo ? ` · ${anchor.quotationNo}` : ""} · โดย ${actorName}`,
+              url: `/finance?tab=quotations&jobId=${anchor._id}`, tag: `quotation-decision-${anchor._id}`,
+            });
+          } else if (action === "approveRequest") {
             // แอดมินแก้ PO/หมายเหตุ/วันที่ตอนอนุมัติได้ (ไม่ส่ง = ตามคำขอ)
             const decision = {
               action: r.action,
@@ -871,9 +887,9 @@ module.exports = (router) => {
             const reason = str(body.reason, 300);
             if (!reason) return res.status(400).json({ message: "กรุณาระบุเหตุผลที่ไม่อนุมัติ" });
             $set.quotationDecisionRequest = null;
-            log = ["quotation_decision_request_rejected", `ไม่อนุมัติคำขอบันทึกผล "${label}" ของ ${r.by || "-"} — ${reason}`];
+            log = ["quotation_decision_request_rejected", `ไม่อนุมัติ${requestName(r)} ของ ${r.by || "-"} — ${reason}`];
             pushAfter = () => r.byId && sendPushToUsers([r.byId], {
-              title: `↩️ ไม่อนุมัติผลใบเสนอราคา "${label}"`,
+              title: `↩️ ไม่อนุมัติ${requestName(r)}`,
               body: `${[anchor.company, anchor.site].filter(Boolean).join(" · ")} · ${reason} · โดย ${actorName}`,
               url: `/finance?tab=quotations&jobId=${anchor._id}`, tag: `quotation-decision-${anchor._id}`,
             });
@@ -883,7 +899,7 @@ module.exports = (router) => {
           if (!r?.action) return res.status(409).json({ message: "ไม่มีคำขอที่รออนุมัติ" });
           if (!isFinance && String(r.byId) !== String(req.userId)) return res.status(403).json({ message: "ยกเลิกได้เฉพาะคนที่ส่งคำขอ" });
           $set.quotationDecisionRequest = null;
-          log = ["quotation_decision_request_cancelled", `ยกเลิกคำขอบันทึกผล "${r.action === "approve" ? "ได้งาน" : "ไม่ได้งาน"}"`];
+          log = ["quotation_decision_request_cancelled", `ถอน${requestName(r)}`];
         } else if (action === "revise") {
           // ✅ (26 ต.ค. 2569) ลูกค้าให้แก้ไข → ออกใบเสนอราคาฉบับใหม่ · ฉบับเดิมเก็บเป็นประวัติ (ล็อก) · แนบฉบับใหม่แล้วเริ่มนับติดตามใหม่
           const st = anchor.quotationStatus;
@@ -891,7 +907,7 @@ module.exports = (router) => {
             return res.status(409).json({ message: st === "revising" ? "กำลังออกฉบับแก้ไขอยู่แล้ว — แนบไฟล์ฉบับใหม่ได้เลย" : "ใบนี้ยังไม่ได้ส่งลูกค้า — แก้/เปลี่ยนไฟล์ได้เลย ไม่ต้องออกฉบับใหม่" });
           }
           if (st === "approved" && !isFinance) return res.status(403).json({ message: "ใบที่ได้งานแล้ว ออกฉบับแก้ไขได้เฉพาะฝ่ายบริหาร/การเงิน" });
-          if (anchor.quotationDecisionRequest?.action) return res.status(409).json({ message: "มีคำขอบันทึกผลรออนุมัติอยู่ — ยกเลิกคำขอก่อนออกฉบับแก้ไข" });
+          if (anchor.quotationDecisionRequest?.action) return res.status(409).json({ message: "มีคำขอรออนุมัติอยู่ — ยกเลิกคำขอก่อนออกฉบับแก้ไข" });
           const reason = str(body.reason, 300);
           if (!reason) return res.status(400).json({ message: "กรุณาระบุสิ่งที่ลูกค้าขอแก้ไข" });
           const rev = Number(anchor.quotationRevision) || 0;
@@ -931,6 +947,20 @@ module.exports = (router) => {
             const others = [anchor.responsiblePersonId, anchor.userId].filter((u) => u && String(u) !== String(req.userId)).map(String);
             return Promise.all([others.length ? sendPushToUsers(others, payload) : null, sendPushToRoles(financeRanks(), payload, [String(req.userId), ...others])]);
           };
+        } else if (action === "requestCancel") {
+          // 🆕 (25 ธ.ค. 2569 ผู้ใช้: "มีปุ่มให้ช่าง ขอยกเลิกใบนี้พร้อมเหตุผล") ช่างส่งคำขอ → แอดมินอนุมัติ/ไม่อนุมัติ
+          //    ช่องคำขอเดียวกับ ได้งาน/ไม่ได้งาน (มีคำขอค้างได้ทีละเรื่อง) · สถานะใบยังไม่เปลี่ยนจนกว่าอนุมัติ
+          if (anchor.quotationStatus === "cancelled") return res.status(409).json({ message: "ใบนี้ยกเลิกไปแล้ว" });
+          if (anchor.quotationDecisionRequest?.action) return res.status(409).json({ message: "มีคำขอรออนุมัติอยู่แล้ว — ยกเลิกคำขอเดิมก่อน" });
+          const reason = str(body.reason, 300);
+          if (!reason) return res.status(400).json({ message: "กรุณาระบุเหตุผลที่ขอยกเลิก" });
+          $set.quotationDecisionRequest = { action: "cancel", note: reason, by: actorName, byId: String(req.userId), at: now };
+          log = ["quotation_cancel_requested", `ขอยกเลิกใบเสนอราคา — รอแอดมินอนุมัติ · ${reason}`];
+          pushAfter = () => sendPushToRoles(financeRanks(), {
+            title: `🧾 ${actorName} ขอยกเลิกใบเสนอราคา`,
+            body: `${[anchor.company, anchor.site].filter(Boolean).join(" · ") || anchor.title || "ใบเสนอราคา"}${anchor.quotationNo ? ` · ${anchor.quotationNo}` : ""} · ${reason}`,
+            url: `/finance?tab=quotations&jobId=${anchor._id}`, tag: `quotation-decision-${anchor._id}`, renotify: true,
+          }, [String(req.userId)]);
         } else if (action === "cancel") {
           /**
            * 🆕 (19 ธ.ค. 2569 ผู้ใช้: "หน้านี้ให้มีปุ่มลบ หรือยกเลิกรายการได้ด้วย เนื่องจากบางทีการอัพเดตมันไม่ทัน")
@@ -942,10 +972,7 @@ module.exports = (router) => {
           if (anchor.quotationStatus === "cancelled") return res.status(409).json({ message: "รายการนี้ยกเลิกการติดตามไปแล้ว" });
           const reason = str(body.reason, 300);
           if (!reason) return res.status(400).json({ message: "กรุณาระบุเหตุผลที่ยกเลิกการติดตาม" });
-          Object.assign($set, {
-            quotationStatus: "cancelled", quotationNextFollowUpAt: null, quotationDecisionRequest: null,
-            quotationCancel: { reason, by: actorName, byId: String(req.userId), at: now, prevStatus: anchor.quotationStatus || null },
-          });
+          Object.assign($set, applyCancel(reason, actorName, req.userId, anchor.quotationStatus, now));
           log = ["quotation_cancelled", `ยกเลิกการติดตามใบเสนอราคา — ${reason}`];
         } else if (action === "restore") {
           // กู้คืนรายการที่ยกเลิกการติดตาม → กลับเป็นสถานะเดิม (ไม่มี = ให้ระบบเริ่มนับใหม่ตามไฟล์ที่มี)
