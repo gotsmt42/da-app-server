@@ -451,6 +451,9 @@ const eventSchema = new mongoose.Schema(
         fileUrl: String,
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
+        // ✅ (27 ธ.ค. 2569 ผู้ใช้: "ให้มีบอกด้วยว่ารูปหรือไฟล์อัพมาตอนไหน … จากขั้นตอนหรือสถานะไหน") ผู้แนบ + สถานะงานตอนที่แนบ (ทุกชนิดไฟล์)
+        uploadedBy: String,
+        atStatus: String,
         // ✅ (26 ต.ค. 2569) ฉบับของใบเสนอราคา (0 = ฉบับแรก) · supersededAt = ถูกแทนด้วยฉบับแก้ไขแล้ว (ล็อก ลบไม่ได้ เก็บเป็นประวัติ)
         revision: Number,
         supersededAt: Date,
@@ -488,6 +491,8 @@ const eventSchema = new mongoose.Schema(
         fileUrl: String,
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
+        uploadedBy: String,
+        atStatus: String,
       },
     ],
     invoiceFiles: [
@@ -496,6 +501,8 @@ const eventSchema = new mongoose.Schema(
         fileUrl: String,
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
+        uploadedBy: String,
+        atStatus: String,
       },
     ],
     completionFiles: [
@@ -504,6 +511,8 @@ const eventSchema = new mongoose.Schema(
         fileUrl: String,
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
+        uploadedBy: String,
+        atStatus: String,
       },
     ],
 
@@ -517,6 +526,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        atStatus: String,
         // ✅ (10 ต.ค. 2569) รูปที่แนบตอนเช็คอิน = "before" · ตอนเช็คเอาต์ = "after" (ดู routes/attendance.js)
         stage: String,
         // ✅ (10 ต.ค. 2569) ไฟล์ที่ผูกมาจากคำขอลงงาน — source:"dispatch" (ลบจากฝั่งงานไม่ได้ ต้นฉบับอยู่ที่ใบคำขอ)

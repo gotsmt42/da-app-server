@@ -155,14 +155,17 @@ function readStamp(body = {}, site) {
  * ไฟล์ที่ส่งมา (fileId) ต้องเป็นไฟล์ในงานนี้จริง
  * @param list  รายการไฟล์ของงาน (sitePhotoFiles = รูป/ไฟล์หน้างาน · reportFiles = Service Report)
  * @param stage ติดป้าย "before"/"after" ให้หน้ารูปหน้างานแสดงได้ (เฉพาะรูปหน้างาน)
+ * 🐛 (27 ธ.ค. 2569 ผู้ใช้: "อัพรูปไปหลายๆ รูปแต่ในบันทึกขึ้นไม่ตรง") เดิมตัดเหลือ 20 รูปเงียบๆ — ตอนนี้ผู้เรียกต้องเช็คว่าได้ครบตามที่ส่งมา
  */
+const MAX_CHECKIN_PHOTOS = 50;
+const wantIds = (ids) => [...new Set((Array.isArray(ids) ? ids : []).map(String))];
 function takeFiles(list, ids, stage) {
-  const want = new Set((Array.isArray(ids) ? ids : []).map(String).slice(0, 20));
+  const want = new Set(wantIds(ids));
   const out = [];
   (list || []).forEach((f) => {
     if (!want.has(String(f._id))) return;
     if (stage) f.stage = stage;
-    out.push({ fileId: String(f._id), fileUrl: f.fileUrl, fileName: f.fileName, fileType: f.fileType });
+    out.push({ fileId: String(f._id), fileUrl: f.fileUrl, fileName: f.fileName, fileType: f.fileType, ...(f.uploadedAt ? { uploadedAt: f.uploadedAt } : {}) });
   });
   return out;
 }
@@ -408,6 +411,10 @@ router.post("/check-in", verifyToken, async (req, res) => {
     const photos = takeFiles(ev.sitePhotoFiles, req.body.photoIds, "before");
     // ✅ (10 ต.ค. 2569 ผู้ใช้: "การเช็คอินต้องอัปรูปภาพหน้างานก่อนถึงจะกดได้")
     if (!photos.length) return res.status(400).json({ message: "กรุณาถ่ายรูปหน้างานก่อนเริ่มงานอย่างน้อย 1 รูป" });
+    // 🐛 (27 ธ.ค. 2569) จำนวนรูปในบันทึกต้องเท่ากับที่ช่างส่งมาเสมอ — ขาดแม้รูปเดียวต้องบอก ไม่บันทึกแบบไม่ครบเงียบๆ
+    const asked = wantIds(req.body.photoIds).length;
+    if (asked > MAX_CHECKIN_PHOTOS) return res.status(400).json({ message: `แนบรูปตอนเข้างานได้ไม่เกิน ${MAX_CHECKIN_PHOTOS} รูป` });
+    if (photos.length < asked) return res.status(400).json({ message: `มี ${asked - photos.length} รูปหาไม่เจอในงานนี้ (อาจถูกลบไปแล้ว) — ลบรูปออกแล้วแนบใหม่ก่อนบันทึก` });
 
     // นอกวันนัด: วันนี้ (เวลาไทย) ไม่อยู่ในช่วงวันเข้างานของงานนี้
     const startDay = bkkDay(ev.start || ev.date);

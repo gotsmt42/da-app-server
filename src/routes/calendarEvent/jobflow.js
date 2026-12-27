@@ -9,6 +9,10 @@
  */
 const { CalendarEvent, verifyToken, can, sendPushToUsers, sendPushToRoles, SUPERVISOR_ROLES } = require("./shared");
 const { effectiveCapabilities } = require("../../config/roles");
+const Attendance = require("../../models/Attendance");
+const { jobUrlFor } = require("../../services/jobAudit");
+const { syncQuotationStartSafe } = require("../../services/quotationAutoStart");
+const BR = require("../../services/backlogResolve");
 
 /** ✅ การ "รับทราบงาน" เริ่มใช้ 9 ต.ค. 2569 — งานที่สร้างก่อนหน้านี้ไม่ถูกนับว่า "ยังไม่รับทราบ" */
 const ACK_TRACK_SINCE = new Date("2026-10-08T17:00:00.000Z");
@@ -104,6 +108,68 @@ const scheduleTextOf = (docs) => {
 };
 
 function registerJobflow(router) {
+  // ── เคลียร์งานค้างทีละหลายงาน (27 ธ.ค. 2569) — ปิด · เลื่อนวัน · ยกเลิก (กติกาอยู่ใน services/backlogResolve.js)
+  router.put("/backlog/resolve", verifyToken, async (req, res) => {
+    try {
+      if (!can(req.user, "editAnyJob")) return res.status(403).json({ message: "เคลียร์งานค้างได้เฉพาะแอดมิน/ผู้จัดการ" });
+      const order = BR.parseRequest(req.body);
+      if (order.error) return res.status(400).json({ message: order.error });
+
+      const picked = await CalendarEvent.find({ _id: { $in: order.ids } }).select("jobGroupId").lean();
+      const groupIds = [...new Set(picked.map((e) => e.jobGroupId).filter(Boolean))];
+      const docs = await CalendarEvent.find({ $or: [{ _id: { $in: picked.map((e) => e._id) } }, { jobGroupId: { $in: groupIds } }] })
+        .select("-activityLog").lean();
+      const visited = new Set((await Attendance.distinct("eventId", { eventId: { $in: docs.map((d) => d._id) } })).map(String));
+
+      const name = personName(req.user);
+      const userId = String(req.userId);
+      const done = [];
+      const skipped = [];
+      const closedIds = [];
+      const tell = new Map(); // คน → งานของคนนั้น
+      for (const sessions of BR.groupJobs(docs).values()) {
+        const head = sessions.find((s) => order.ids.includes(String(s._id))) || sessions[0]; // ใบที่หน้าจอเลือก — ใช้จับคู่ผลกลับ
+        const label = jobLabelOf(head);
+        const plan = BR.planJob(sessions, order, { name, visited });
+        if (plan.skip) { skipped.push({ id: String(head._id), label, reason: plan.skip }); continue; }
+        try {
+          for (const u of plan.updates) {
+            await CalendarEvent.updateMany({ _id: { $in: u.ids } }, {
+              $set: u.set, ...(u.unset ? { $unset: u.unset } : {}),
+              $push: { activityLog: { ...u.log, userId, userName: name, timestamp: new Date() } },
+            });
+          }
+          if (order.action !== "postpone" && sessions.some((s) => s.followUpOpen)) {
+            await resolveFollowUps(head, name, order.action === "close" ? "ปิดงานแล้ว" : "ยกเลิกงาน");
+          }
+        } catch (err) {
+          // งานเดียวพลาดต้องไม่ทำให้งานที่เหลือค้าง — บอกชื่องานที่ไม่สำเร็จกลับไป
+          console.error("❌ backlog/resolve:", String(head._id), err);
+          skipped.push({ id: String(head._id), label, reason: "บันทึกไม่สำเร็จ กรุณาลองใหม่" });
+          continue;
+        }
+        done.push({ id: String(head._id), label });
+        if (order.action === "close") closedIds.push(...plan.updates[0].ids);
+        BR.peopleOf(sessions, userId).forEach((id) => {
+          if (!tell.has(id)) tell.set(id, []);
+          tell.get(id).push({ id: String(head._id), label });
+        });
+      }
+      if (closedIds.length) await syncQuotationStartSafe({ ids: closedIds });
+      res.json({ done, skipped });
+
+      // แจ้งหลังตอบหน้าจอแล้ว — คนละ 1 ข้อความ ไม่ใช่งานละ 1 ข้อความ
+      for (const [id, jobs] of tell) {
+        const url = order.action === "cancel" ? "/operation" : await jobUrlFor(id, jobs[0].id);
+        sendPushToUsers(id, { ...BR.pushFor(order.action, name, jobs.map((j) => j.label), order), url, tag: `backlog-${order.action}-${Date.now()}` })
+          .catch((e) => console.error("❌ push backlog:", e.message));
+      }
+    } catch (err) {
+      console.error("❌ backlog/resolve:", err);
+      if (!res.headersSent) res.status(500).json({ message: "เคลียร์งานค้างไม่สำเร็จ" });
+    }
+  });
+
   // ── ขั้น 4: ช่างกด "รับทราบงาน" ─────────────────────────────────────────────
   router.put("/:id/ack", verifyToken, async (req, res) => {
     try {

@@ -11,7 +11,7 @@
 const mongoose = require("../db");
 
 const photoSchema = new mongoose.Schema(
-  { fileId: String, fileUrl: String, fileName: String, fileType: String },
+  { fileId: String, fileUrl: String, fileName: String, fileType: String, uploadedAt: Date },
   { _id: false }
 );
 

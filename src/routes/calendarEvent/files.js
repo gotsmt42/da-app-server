@@ -14,6 +14,7 @@ const {
   streamifier,
   isJobParticipant,
 } = require("./shared");
+const { planFileEdit, PATCH_FIELDS } = require("../../services/jobFileEdit");
 const { ALLOWED_TYPES, ALLOWED_IMAGE_TYPES } = require("../../config/upload");
 const crypto = require("crypto");
 
@@ -155,7 +156,8 @@ module.exports = (router) => {
         fileUrl: result.secure_url,
         fileType: fileType,
         uploadedAt: new Date(),
-        ...(type === "sitePhoto" || isIntakeDoc || type === "quotationResult" || isSalesDoc ? { uploadedBy: [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") } : {}),
+        uploadedBy: [req.user?.fname, req.user?.lname].filter(Boolean).join(" "),
+        atStatus: eventForLock.status || "", // อัปตอนงานอยู่สถานะไหน (หน้าจอแสดงคู่กับวันเวลา)
         ...(isSalesDoc ? { docType: salesDocType(req.body.docType), note: salesDocNote(req.body.note) } : {}),
         // ✅ (26 ต.ค. 2569) ใบเสนอราคา = ประทับฉบับปัจจุบัน (Rev.N) ของงาน
         ...(type === "quotation" ? { revision: Number(eventForLock.quotationRevision) || 0 } : {}),
@@ -233,6 +235,42 @@ module.exports = (router) => {
     } catch (err) {
       console.error("แก้รายละเอียดเอกสารนัดเซลไม่สำเร็จ:", err);
       res.status(500).json({ message: "บันทึกรายละเอียดไม่สำเร็จ ลองใหม่อีกครั้ง" });
+    }
+  });
+
+  /**
+   * แก้ชื่อไฟล์ หรือย้ายไปเอกสารอีกชนิด 1 ไฟล์ — { type, fileName } หรือ { type, toType } → { _id, ...ช่องเอกสารล่าสุด }
+   * ✅ (27 ธ.ค. 2569) เมนู ⋮ ของไฟล์ในเอกสารก่อนปิดงาน · กติกาอยู่ใน services/jobFileEdit.js
+   */
+  router.put("/:id/job-file/:fileId", verifyToken, async (req, res) => {
+    try {
+      const event = await CalendarEvent.findById(req.params.id).select("-activityLog -comments").lean();
+      if (!event) return res.status(404).json({ message: "ไม่พบแผนงาน" });
+      const admin = can(req.user, "editAnyJob");
+      if (!admin && !can(req.user, "editOperation") && !isJobParticipant(event, req.userId, req.user?.fname)) {
+        return res.status(403).json({ message: "แก้ไขไฟล์ได้เฉพาะคนที่อยู่ในงานนี้" });
+      }
+      const { type, fileName, toType } = req.body || {};
+      const plan = planFileEdit(event, { type, fileId: req.params.fileId, fileName, toType }, { admin });
+      if (plan.error) return res.status(plan.status).json({ message: plan.error });
+
+      const userName = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ใช้";
+      const { $push = {}, ...update } = plan.update;
+      const saved = await CalendarEvent.findOneAndUpdate(plan.filter, {
+        ...update, $push: { ...$push, activityLog: { ...plan.log, userId: String(req.userId), userName, timestamp: new Date() } },
+      }, { new: true, projection: { _id: 1 } });
+      if (!saved) return res.status(409).json({ message: "ไฟล์นี้เพิ่งถูกลบหรือย้ายไปแล้ว กรุณาเปิดงานใหม่อีกครั้ง" });
+
+      // ย้ายเข้าใบเสนอราคา = เหมือนแนบใบเสนอราคาใหม่ (เริ่มนับติดตาม · AI อ่านเติมช่องที่ว่าง)
+      if (plan.moved && toType === "quotation") {
+        await syncQuotationStartSafe({ ids: [req.params.id] });
+        await restartRevisedQuotationSafe(req.params.id);
+        require("../../services/QuotationScan").autoFillQuotationSafe(req.params.id);
+      }
+      res.json(await CalendarEvent.findById(req.params.id).select(PATCH_FIELDS.join(" ")).lean());
+    } catch (err) {
+      console.error("แก้ไขไฟล์ของงานไม่สำเร็จ:", err);
+      res.status(500).json({ message: "บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง" });
     }
   });
 
