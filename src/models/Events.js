@@ -785,8 +785,15 @@ const eventSchema = new mongoose.Schema(
         timestamp: { type: Date, default: Date.now },
         // 💬 (14 ธ.ค. 2569 ERP เฟส 5) @ชื่อ ในข้อความ — คนที่ถูกกล่าวถึงได้แจ้งเตือน (routes/calendarEvent/core.js)
         mentions: { type: [{ _id: false, userId: String, name: String }], default: undefined },
+        // 💬 (28 ธ.ค. 2569 แชทงาน) รูป/ไฟล์ที่ส่งในแชท = ไฟล์ใน sitePhotoFiles ของงานนี้ · cid กันส่งซ้ำตอนเน็ตหลุด (routes/chat.js)
+        files: { type: [{ _id: false, fileId: String, fileName: String, fileUrl: String, fileType: String }], default: undefined },
+        cid: { type: String, default: undefined },
+        replyTo: { type: new mongoose.Schema({ id: String, userId: String, by: String, text: String, fileId: String, fileName: String, fileUrl: String, fileType: String }, { _id: false }), default: undefined }, // ตอบกลับข้อความไหน · fileId = เจาะจงรูป/ไฟล์ใบนั้น
+        deletedAt: { type: Date, default: undefined }, // เจ้าของยกเลิกข้อความ — เนื้อความและไฟล์ถูกล้างแล้ว
       },
     ],
+    // 📌 ข้อความที่ปักไว้บนสุดของห้องแชท (ห้องละ 1)
+    chatPin: { type: new mongoose.Schema({ id: String, by: String, text: String, pinnedBy: String, at: Date }, { _id: false }), default: undefined },
 
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     lastModifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },

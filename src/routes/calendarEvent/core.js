@@ -687,6 +687,11 @@ module.exports = (router) => {
         "company", "site", "title", "system", "time", "team", "resPerson", "teamMembers",
         "date", "start", "end", "startTime", "endTime", "subject", "description", "docNo", "jobValue",
       ];
+      // 💬 (28 ธ.ค. 2569) หน้าจอรุ่นเก่าส่งข้อความมาทั้งชุด — รับเฉพาะข้อความใหม่ต่อท้าย ข้อความที่คนอื่นเพิ่งพิมพ์จึงไม่หาย
+      if (Array.isArray(req.body.comments)) {
+        req.body.comments = require("../../services/chatRooms").mergeComments(existingEvent.toObject().comments || [], req.body.comments, userId);
+      }
+
       const touchesResubmitField = APPROVAL_RESUBMIT_FIELDS.some((f) => req.body[f] !== undefined);
       const shouldResubmit = approvalState === "rejected" && !isAdminOrManager && touchesResubmitField;
       const resubmitterName = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ดูแลระบบ";

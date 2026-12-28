@@ -50,36 +50,48 @@ const DEAD_TOKEN = new Set([
  * @param {object}   payload   ข้อความที่จัดรูปแล้ว (title/body/url/tag)
  * @param {object}   opts      { ttlSec, collapse, metaFor(userId) → { nid, unread } }
  */
-async function sendNativeToUsers(userIds, payload, { ttlSec = 12 * 3600, collapse = "", metaFor = () => ({}) } = {}) {
+async function sendNativeToUsers(userIds, payload, { ttlSec = 12 * 3600, collapse = "", metaFor = () => ({}), per } = {}) {
   const m = getMessaging();
   if (!m || !userIds.length) return;
   const devices = await DeviceToken.find({ userId: { $in: userIds } }).lean();
   if (!devices.length) return;
 
-  const title = String(payload.title || "แจ้งเตือน");
-  const body = String(payload.body || "");
   const results = await Promise.allSettled(devices.map((d) => {
     const meta = metaFor(d.userId) || {};
+    const p = { ...payload, ...per?.(d.userId) };
+    const chat = p.kind === "chat";
     const badge = Number.isFinite(meta.unread) ? meta.unread : undefined;
     // ⚠️ data ต้องเป็น string ทุกค่า (ข้อกำหนดของ FCM)
     const data = {
-      url: String(payload.url || "/"),
-      tag: String(payload.tag || ""),
+      url: String(p.url || "/"),
+      tag: String(p.tag || ""),
+      kind: String(p.kind || ""),
+      ...(p.icon ? { icon: String(p.icon) } : {}),
       ...(meta.nid ? { nid: String(meta.nid) } : {}),
       ...(badge !== undefined ? { badge: String(badge) } : {}),
     };
+    // 💬 แอป Android รุ่นใหม่วาดแจ้งเตือนแชทเอง (android/…/ChatMessagingService.java) — ส่งข้อมูลล้วน ถ้าใส่ notification ระบบจะวาดแบบธรรมดาแทน
+    if (chat && d.chatStyle && p.room && p.text) {
+      return m.send({
+        token: d.token,
+        data: { ...data, title: String(p.title || ""), body: String(p.body || ""), who: String(p.who || ""), text: String(p.text), job: String(p.job || ""), room: String(p.room), t: String(p.t || "") },
+        android: { priority: "high", ttl: ttlSec * 1000, ...(collapse ? { collapseKey: collapse } : {}) },
+      });
+    }
     return m.send({
       token: d.token,
-      notification: { title, body },
+      notification: { title: String(p.title || "แจ้งเตือน"), body: String(p.body || "") },
       data,
       android: {
         priority: "high",
         ttl: ttlSec * 1000,
         ...(collapse ? { collapseKey: collapse } : {}),
         notification: {
-          channelId: "tidtam_default",
+          // 💬 ช่อง "แชทงาน" แยกจากเรื่องอื่น ตั้งเสียงเองได้ในเครื่อง — ใช้เฉพาะเครื่องที่สร้างช่องนี้แล้ว (nativePush.js)
+          channelId: chat && d.chatChannel ? "tidtam_chat" : "tidtam_default",
           sound: "default",
-          ...(payload.tag ? { tag: String(payload.tag).slice(0, 60) } : {}),
+          ...(p.tag ? { tag: String(p.tag).slice(0, 60) } : {}),
+          ...(p.image ? { imageUrl: String(p.image) } : {}),
           ...(badge !== undefined ? { notificationCount: badge } : {}),
         },
       },
@@ -89,7 +101,7 @@ async function sendNativeToUsers(userIds, payload, { ttlSec = 12 * 3600, collaps
           "apns-expiration": String(Math.floor(Date.now() / 1000) + ttlSec),
           ...(collapse ? { "apns-collapse-id": collapse.slice(0, 64) } : {}),
         },
-        payload: { aps: { sound: "default", ...(badge !== undefined ? { badge } : {}) } },
+        payload: { aps: { sound: "default", ...(chat && p.tag ? { threadId: String(p.tag) } : {}), ...(badge !== undefined ? { badge } : {}) } },
       },
     });
   }));

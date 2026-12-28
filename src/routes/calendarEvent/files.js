@@ -251,10 +251,13 @@ module.exports = (router) => {
         return res.status(403).json({ message: "แก้ไขไฟล์ได้เฉพาะคนที่อยู่ในงานนี้" });
       }
       const { type, fileName, toType } = req.body || {};
-      const plan = planFileEdit(event, { type, fileId: req.params.fileId, fileName, toType }, { admin });
-      if (plan.error) return res.status(plan.status).json({ message: plan.error });
-
       const userName = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ใช้";
+      // ไฟล์จากแชทของงานหลายวัน → เก็บที่วันสุดท้าย ที่เดียวกับเอกสารก่อนปิดงาน
+      const target = type === "sitePhoto" && event.jobGroupId
+        ? await CalendarEvent.findOne({ jobGroupId: event.jobGroupId, unscheduled: { $ne: true } }).sort({ start: -1 }).select("-activityLog -comments").lean() : null;
+      const plan = planFileEdit(event, { type, fileId: req.params.fileId, fileName, toType }, { admin, by: userName, target });
+      if (plan.error) return res.status(plan.status).json({ message: plan.error });
+      const savedId = plan.filter._id;
       const { $push = {}, ...update } = plan.update;
       const saved = await CalendarEvent.findOneAndUpdate(plan.filter, {
         ...update, $push: { ...$push, activityLog: { ...plan.log, userId: String(req.userId), userName, timestamp: new Date() } },
@@ -263,11 +266,11 @@ module.exports = (router) => {
 
       // ย้ายเข้าใบเสนอราคา = เหมือนแนบใบเสนอราคาใหม่ (เริ่มนับติดตาม · AI อ่านเติมช่องที่ว่าง)
       if (plan.moved && toType === "quotation") {
-        await syncQuotationStartSafe({ ids: [req.params.id] });
-        await restartRevisedQuotationSafe(req.params.id);
-        require("../../services/QuotationScan").autoFillQuotationSafe(req.params.id);
+        await syncQuotationStartSafe({ ids: [savedId] });
+        await restartRevisedQuotationSafe(savedId);
+        require("../../services/QuotationScan").autoFillQuotationSafe(savedId);
       }
-      res.json(await CalendarEvent.findById(req.params.id).select(PATCH_FIELDS.join(" ")).lean());
+      res.json(await CalendarEvent.findById(savedId).select(PATCH_FIELDS.join(" ")).lean());
     } catch (err) {
       console.error("แก้ไขไฟล์ของงานไม่สำเร็จ:", err);
       res.status(500).json({ message: "บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง" });

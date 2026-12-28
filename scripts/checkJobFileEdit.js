@@ -19,6 +19,17 @@ const cases = {
     assert.equal(cleanName("", "a.pdf"), "");
     assert.ok(cleanName("ก".repeat(500), "a.pdf").length <= 154);
   },
+  "ไฟล์จากแชท → เอกสารงาน: คัดลอก ของเดิมอยู่ครบ ไม่ซ้ำ ใช้สิทธิ์งานปิดแล้วเหมือนกัน": () => {
+    const src = ev({ sitePhotoFiles: [F("s1")] });
+    const p = planFileEdit(src, { type: "sitePhoto", fileId: "s1", toType: "report" }, { by: "สันติ", target: ev({ _id: "last" }) });
+    assert.equal(p.filter._id, "last");
+    assert.equal(p.update.$pull, undefined);
+    assert.deepEqual([p.update.$push.reportFiles._id, p.update.$push.reportFiles.fileUrl, p.update.$push.reportFiles.uploadedBy], [undefined, "https://x/s1.pdf", "สันติ"]);
+    assert.equal(planFileEdit(src, { type: "sitePhoto", fileId: "s1", toType: "sitePhoto" }).status, 400);
+    assert.equal(planFileEdit({ ...src, reportFiles: [F("s1")] }, { type: "sitePhoto", fileId: "s1", toType: "report" }).status, 400);
+    assert.equal(planFileEdit({ ...src, status: DONE }, { type: "sitePhoto", fileId: "s1", toType: "report" }).status, 403);
+    assert.ok(planFileEdit({ ...src, status: DONE }, { type: "sitePhoto", fileId: "s1", toType: "report" }, { admin: true }).update);
+  },
   "แก้ชื่อ: แก้เฉพาะไฟล์นั้น พร้อมประวัติ": () => {
     const p = planFileEdit(ev(), { type: "report", fileId: "r2", fileName: "ใหม่" });
     assert.deepEqual(p.filter, { _id: "e", "reportFiles._id": "r2" });
@@ -48,7 +59,7 @@ const cases = {
     assert.equal(planFileEdit(shut, { type: "quotation", fileId: "q1", toType: "report" }).status, 403);
     assert.ok(planFileEdit(shut, { type: "quotation", fileId: "q1", fileName: "x" }).update);
     assert.ok(planFileEdit(shut, { type: "report", fileId: "r1", fileName: "x" }, { admin: true }).update);
-    for (const o of [{ type: "sitePhoto" }, { type: "__proto__" }, { type: "report", toType: "report" }, { type: "report", toType: "constructor" }, { type: "report", toType: null }]) assert.equal(planFileEdit(ev(), { fileId: "r1", ...o }).status, 400);
+    for (const o of [{ type: "__proto__" }, { type: "report", toType: "report" }, { type: "report", toType: "constructor" }, { type: "report", toType: null }]) assert.equal(planFileEdit(ev(), { fileId: "r1", ...o }).status, 400);
     assert.equal(planFileEdit(ev(), { type: "report", fileId: "zz", fileName: "x" }).status, 404);
   },
   "ทุกช่องที่แก้มีจริงในโมเดลงาน": () => {

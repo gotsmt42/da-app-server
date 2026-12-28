@@ -59,6 +59,7 @@ const cases = {
     const c = (url, o = {}) => R.categoryOf({ url, ...o });
     assert.equal(c("/operation/1"), "job");
     assert.equal(c("/operation/1", { kind: "mention" }), "talk");
+    assert.equal(c("/chat/1", { kind: "chat" }), "talk");
     assert.equal(c("/expenses/1"), "approve");
     assert.equal(c("/ot/1"), "people");
     assert.equal(c("/billing?status=overdue"), "sales");

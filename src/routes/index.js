@@ -86,6 +86,7 @@ router.use("/sales-items", salesItemsRouter);
 router.use("/tax", taxRouter);
 router.use("/money-log", moneyLogRouter);
 router.use("/comments", commentsRouter);
+router.use("/chat", require("./chat")); // 💬 (28 ธ.ค. 2569) แชทของงาน — 1 งาน = 1 ห้อง
 router.use("/tasks", tasksRouter);
 router.use("/seller-companies", sellerCompaniesRouter);
 router.use("/dispatch", dispatchRouter);

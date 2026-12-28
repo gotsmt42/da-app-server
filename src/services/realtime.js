@@ -141,12 +141,15 @@ const TOPICS_BY_BASE = {
   tax: ["tax"],
   // 💬 ความคิดเห็น/@กล่าวถึง (ERP เฟส 5) — กล่องความคิดเห็นที่เปิดอยู่ดึงใหม่ทันที
   comments: ["comments"],
+  // 💬 (28 ธ.ค. 2569) แชทของงาน — ปลุกเฉพาะหน้าแชท/ป้ายตัวเลข ไม่ปลุกทุกหน้าที่แสดงงาน
+  chat: ["chat"],
   // เนื้อหาเว็บไซต์ + คำขอจากเว็บ (ป้ายตัวเลข "คำขอใหม่" บนเมนูขยับทันทีที่ลูกค้ากดส่ง)
   web: ["website", "leads"],
 };
 
 /** คำสั่งที่ไม่ได้เปลี่ยนข้อมูลที่ใครเห็น — ไม่ต้องปลุกทุกหน้าจอให้ดึงใหม่ */
 const NOT_A_CHANGE = [
+  /^\/chat\/(pin|rooms\/[^/]+\/(read|mute))$/, // อ่านแล้ว = เรื่องของคนเดียว (routes/chat.js ประกาศให้เครื่องอื่นของคนนั้นเอง)
   /^\/auth\/(login|validate-password)(\/|$)/,
   /^\/files\/files\/download-zip/,
   /^\/events\/[^/]+\/billing\/scan/,
@@ -169,14 +172,16 @@ function publishMutations(req, res, next) {
   if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
   const path = req.path || "";
   if (NOT_A_CHANGE.some((re) => re.test(path))) return next();
-  const [, base = "", second = ""] = path.split("/");
+  const [, base = "", second = "", third = ""] = path.split("/");
   const topics = [...(TOPICS_BY_BASE[base] || []), ...EXTRA_TOPICS.filter(([re]) => re.test(path)).map(([, t]) => t)];
   if (!topics.length) return next();
 
   res.on("finish", () => {
     if (res.statusCode >= 400) return;
     const origin = String(req.header("X-Client-Id") || "").slice(0, 64);
-    const id = OBJECT_ID.test(second) ? second : "";
+    // แชท: /chat/rooms/<id งาน>/messages — ห้องที่เปิดอยู่โหลดเฉพาะงานของตัวเอง
+    const ref = base === "chat" ? third : second;
+    const id = OBJECT_ID.test(ref) ? ref : "";
     const by = String(req.userId || "");
     topics.forEach((topic) => publish({ topic, id, action: req.method.toLowerCase(), origin, by }));
   });

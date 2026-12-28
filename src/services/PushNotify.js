@@ -50,6 +50,7 @@ function deliveryOptions(payload = {}) {
 async function saveToInbox(ids, payload) {
   const out = new Map();
   if (payload.inbox === false) return out;
+  ids.forEach((id) => out.set(id, {}));
   const doc = {
     title: String(payload.title || "แจ้งเตือน").slice(0, 200),
     body: String(payload.body || "").slice(0, 600),
@@ -58,7 +59,8 @@ async function saveToInbox(ids, payload) {
     kind: String(payload.kind || "").slice(0, 40),
   };
   try {
-    await Promise.all(ids.map(async (userId) => {
+    // 💬 แชท (bell: false) มีเลขยังไม่อ่านที่ไอคอนแชทแล้ว ไม่ลงกระดิ่งซ้ำ — ใช้แค่นับตัวเลขบนไอคอนแอป
+    if (payload.bell !== false) await Promise.all(ids.map(async (userId) => {
       const n = doc.tag
         ? await Notification.findOneAndUpdate(
           { userId, tag: doc.tag, readAt: null },
@@ -68,12 +70,12 @@ async function saveToInbox(ids, payload) {
         : await Notification.create({ ...doc, userId });
       out.set(userId, { nid: String(n._id) });
     }));
-    const counts = await Notification.aggregate([
+    const [counts, chats] = await Promise.all([Notification.aggregate([
       { $match: { userId: { $in: ids }, readAt: null } },
       { $group: { _id: "$userId", n: { $sum: 1 } } },
-    ]);
-    counts.forEach((c) => { if (out.has(c._id)) out.get(c._id).unread = c.n; });
-    publish({ topic: "inbox", userIds: ids, action: "new" });
+    ]), require("./chatNotify").unreadTotals(ids)]);
+    ids.forEach((id) => { out.get(id).unread = (counts.find((c) => c._id === id)?.n || 0) + (chats.get(id) || 0); });
+    if (payload.bell !== false) publish({ topic: "inbox", userIds: ids, action: "new" });
   } catch (err) {
     console.error("❌ บันทึกกล่องแจ้งเตือนไม่สำเร็จ:", err.message);
   }
@@ -124,8 +126,9 @@ function lineTextOf(payload) {
   return `${payload.lineText || [payload.title, payload.body].filter(Boolean).join("\n")}${link}`;
 }
 
-/** payload.urgent = เรื่องเร่งด่วน → ส่งทาง LINE ด้วย (เฉพาะคนที่ผูก LINE ไว้ · มีเพดานโควตาฟรี ดู LineNotify.js) */
-async function sendPushToUsers(userIds, rawPayload) {
+/** per(userId) = ส่วนที่ต่างกันรายคน (แชท: จำนวนยังไม่อ่าน · ปุ่มตอบกลับ) ทับ payload กลาง
+ *  payload.urgent = เรื่องเร่งด่วน → ส่งทาง LINE ด้วย (เฉพาะคนที่ผูก LINE ไว้ · มีเพดานโควตาฟรี ดู LineNotify.js) */
+async function sendPushToUsers(userIds, rawPayload, { per } = {}) {
   const ids = [...new Set((Array.isArray(userIds) ? userIds : [userIds]).filter(Boolean).map(String))];
   if (ids.length === 0) return;
   const payload = tidyPayload(rawPayload);
@@ -137,10 +140,10 @@ async function sendPushToUsers(userIds, rawPayload) {
     : null;
   const subs = pushIds.length ? await PushSubscription.find({ userId: { $in: pushIds } }) : [];
   const options = deliveryOptions(payload);
-  const { inbox: _skip, urgent: _urgent, lineText: _lineText, ...rest } = payload;
+  const { inbox: _skip, bell: _bell, urgent: _urgent, lineText: _lineText, ...rest } = payload;
   const bodyFor = (userId) => {
     const meta = inbox.get(userId) || {};
-    return JSON.stringify({ ...rest, ...(meta.nid ? { nid: meta.nid } : {}), ...(meta.unread !== undefined ? { badge: meta.unread } : {}) });
+    return JSON.stringify({ ...rest, ...per?.(userId), ...(meta.nid ? { nid: meta.nid } : {}), ...(meta.unread !== undefined ? { badge: meta.unread } : {}) });
   };
 
   // ✅ แอปมือถือ (Android/iPhone) — ผ่าน Firebase · ข้อความ/ลิงก์/badge ชุดเดียวกับ Web Push · ไม่ตั้งค่า Firebase = ข้าม
@@ -148,6 +151,7 @@ async function sendPushToUsers(userIds, rawPayload) {
     ttlSec: options.TTL,
     collapse: options.topic || "",
     metaFor: (userId) => inbox.get(userId),
+    per,
   }).catch((err) => console.error("❌ แจ้งเตือนแอปมือถือไม่สำเร็จ:", err.message));
 
   await Promise.all(

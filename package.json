@@ -1,6 +1,6 @@
 {
   "name": "da-app-server",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "description": "API server ของ DA-APP",
   "main": "index.js",
   "private": true,
@@ -20,8 +20,9 @@
     "check:job-files": "node scripts/checkJobFileEdit.js",
     "check:ot": "node scripts/checkOtSplit.js",
     "check:signatures": "node scripts/checkSignatures.js",
+    "check:chat": "node scripts/checkChatRooms.js",
     "check:quote-split": "node scripts/checkQuotationSplit.js",
-    "test": "npm run lint && npm run check:routes && npm run check:quote-split && npm run check:money-log && npm run check:notify && npm run check:reports && npm run check:backlog && npm run check:job-files && npm run check:ot && npm run check:signatures && npm run check:perms",
+    "test": "npm run lint && npm run check:routes && npm run check:chat && npm run check:quote-split && npm run check:money-log && npm run check:notify && npm run check:reports && npm run check:backlog && npm run check:job-files && npm run check:ot && npm run check:signatures && npm run check:perms",
     "force-logout-all": "node scripts/forceLogoutAll.js",
     "backfill-responsible-person": "node scripts/backfillResponsiblePerson.js",
     "check:users": "node scripts/checkUserRanks.js"

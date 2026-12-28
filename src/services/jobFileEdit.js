@@ -22,10 +22,26 @@ function cleanName(input, original) {
 
 /**
  * @param event  งาน (lean) · user = { name, admin }
+ * @param target งานวันที่จะเก็บเอกสาร (งานหลายวัน = วันสุดท้าย) ใช้กับไฟล์จากแชท
  * @returns { status, error } หรือ { filter, update, log, moved }
  */
-function planFileEdit(event, { type, fileId, fileName, toType } = {}, { admin = false } = {}) {
+function planFileEdit(event, { type, fileId, fileName, toType } = {}, { admin = false, by = "", target = null } = {}) {
   const fail = (status, error) => ({ status, error });
+  // 💬 (28 ธ.ค. 2569) ไฟล์จากแชท/รูปหน้างาน → เก็บเป็นเอกสารงาน: คัดลอกไป ของเดิมยังอยู่ในแชท
+  if (type === "sitePhoto") {
+    const src = (event.sitePhotoFiles || []).find((f) => String(f._id) === String(fileId));
+    if (!src) return fail(404, "ไม่พบไฟล์นี้ อาจถูกลบไปแล้ว");
+    if (!isDocType(toType)) return fail(400, "ชนิดเอกสารปลายทางไม่ถูกต้อง");
+    const to = target || event;
+    if (to.status === DONE && !admin && toType !== "quotation") return fail(403, "งานนี้ปิดแล้ว ไม่สามารถเพิ่มเอกสารได้");
+    if ((to[`${toType}Files`] || []).some((f) => f.fileUrl === src.fileUrl)) return fail(400, `ไฟล์นี้อยู่ใน${DOC_LABEL[toType]}แล้ว`);
+    const entry = { fileName: src.fileName, fileUrl: src.fileUrl, fileType: src.fileType, uploadedAt: new Date(), uploadedBy: by, ...(toType === "quotation" ? { revision: Number(to.quotationRevision) || 0 } : {}) };
+    return {
+      filter: { _id: to._id, [`${toType}Files.fileUrl`]: { $ne: src.fileUrl } }, moved: true,
+      update: { $push: { [`${toType}Files`]: entry }, $set: { [`documentSent${cap(toType)}`]: true, ...(toType === "report" ? {} : { [`${toType}Applicable`]: true }) } },
+      log: { action: "file_uploaded", detail: `${DOC_LABEL[toType]}: ${src.fileName || "ไฟล์"} (จากแชท)` },
+    };
+  }
   if (!isDocType(type)) return fail(400, "ชนิดเอกสารไม่ถูกต้อง");
   const from = `${type}Files`;
   const file = (event[from] || []).find((f) => String(f._id) === String(fileId));

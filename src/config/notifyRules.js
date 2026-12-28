@@ -71,7 +71,7 @@ const CATEGORIES = [
   { key: "approve", label: "เบิกจ่าย จัดซื้อ คลัง", desc: "ใบเบิก · ใบขอซื้อ · เบิกของ" },
   { key: "people", label: "วันลาและ OT", desc: "ใบลา · ใบขอ OT" },
   { key: "sales", label: "การขายและสัญญา", desc: "ใบเสนอราคา · วางบิล · รับเงิน · สัญญา" },
-  { key: "talk", label: "ความคิดเห็นและการกล่าวถึง", desc: "มีคน @ ถึงคุณ หรือตอบในรายการของคุณ" },
+  { key: "talk", label: "แชทและความคิดเห็น", desc: "ข้อความในแชทงาน · มีคน @ ถึงคุณ · ตอบในรายการของคุณ" },
   { key: "website", label: "คำขอจากเว็บไซต์", desc: "ลูกค้าติดต่อผ่านเว็บ", cap: "viewLeads" },
 ];
 const CATEGORY_KEYS = CATEGORIES.map((c) => c.key);
@@ -85,7 +85,7 @@ const URL_CATEGORY = [
 
 /** หมวดของข้อความ — "" = ไม่อยู่ในหมวดไหน (ส่งเสมอ ปิดไม่ได้) */
 function categoryOf(payload = {}) {
-  if (/^(mention|comment)$/.test(String(payload.kind || "")) || /^(mention|comment):/.test(String(payload.tag || ""))) return "talk";
+  if (/^(mention|comment|chat)$/.test(String(payload.kind || "")) || /^(mention|comment):/.test(String(payload.tag || ""))) return "talk";
   const url = String(payload.url || "");
   const hit = URL_CATEGORY.find(([re]) => re.test(url));
   return hit ? hit[1] : "";

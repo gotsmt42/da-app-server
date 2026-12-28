@@ -13,6 +13,8 @@ const deviceTokenSchema = new mongoose.Schema({
   userId: { type: String, required: true, index: true },
   token: { type: String, required: true, unique: true },
   platform: { type: String, enum: ["android", "ios"], required: true },
+  chatChannel: { type: Boolean, default: false }, // Android: เครื่องนี้สร้างช่องแจ้งเตือน "แชทงาน" แล้ว
+  chatStyle: { type: Boolean, default: false }, // Android: แอปรุ่นนี้วาดแจ้งเตือนแชทเองได้ (รูปคนส่ง · ปิดแจ้งเตือน · ตอบกลับ)
   appVersion: { type: String, default: "" },
   lastSeenAt: { type: Date, default: Date.now },
 }, { timestamps: true });

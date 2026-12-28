@@ -53,7 +53,7 @@ router.post("/native/register", verifyToken, async (req, res) => {
     }
     await DeviceToken.findOneAndUpdate(
       { token },
-      { token, platform, userId: String(req.userId), appVersion: String(req.body?.appVersion || "").slice(0, 40), lastSeenAt: new Date() },
+      { token, platform, userId: String(req.userId), appVersion: String(req.body?.appVersion || "").slice(0, 40), chatChannel: req.body?.chatChannel === true, chatStyle: platform === "android" && req.body?.chatStyle === true, lastSeenAt: new Date() },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
     res.json({ message: "registered" });
