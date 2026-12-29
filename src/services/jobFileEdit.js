@@ -25,7 +25,7 @@ function cleanName(input, original) {
  * @param target งานวันที่จะเก็บเอกสาร (งานหลายวัน = วันสุดท้าย) ใช้กับไฟล์จากแชท
  * @returns { status, error } หรือ { filter, update, log, moved }
  */
-function planFileEdit(event, { type, fileId, fileName, toType } = {}, { admin = false, by = "", target = null } = {}) {
+function planFileEdit(event, { type, fileId, fileName, toType } = {}, { admin = false, by = "", byId = "", target = null } = {}) {
   const fail = (status, error) => ({ status, error });
   // 💬 (28 ธ.ค. 2569) ไฟล์จากแชท/รูปหน้างาน → เก็บเป็นเอกสารงาน: คัดลอกไป ของเดิมยังอยู่ในแชท
   if (type === "sitePhoto") {
@@ -35,7 +35,7 @@ function planFileEdit(event, { type, fileId, fileName, toType } = {}, { admin = 
     const to = target || event;
     if (to.status === DONE && !admin && toType !== "quotation") return fail(403, "งานนี้ปิดแล้ว ไม่สามารถเพิ่มเอกสารได้");
     if ((to[`${toType}Files`] || []).some((f) => f.fileUrl === src.fileUrl)) return fail(400, `ไฟล์นี้อยู่ใน${DOC_LABEL[toType]}แล้ว`);
-    const entry = { fileName: src.fileName, fileUrl: src.fileUrl, fileType: src.fileType, uploadedAt: new Date(), uploadedBy: by, ...(toType === "quotation" ? { revision: Number(to.quotationRevision) || 0 } : {}) };
+    const entry = { fileName: src.fileName, fileUrl: src.fileUrl, fileType: src.fileType, uploadedAt: new Date(), uploadedBy: by, ...(byId ? { uploadedById: byId } : {}), ...(toType === "quotation" ? { revision: Number(to.quotationRevision) || 0 } : {}) };
     return {
       filter: { _id: to._id, [`${toType}Files.fileUrl`]: { $ne: src.fileUrl } }, moved: true,
       update: { $push: { [`${toType}Files`]: entry }, $set: { [`documentSent${cap(toType)}`]: true, ...(toType === "report" ? {} : { [`${toType}Applicable`]: true }) } },

@@ -16,6 +16,7 @@ const {
 } = require("./shared");
 const { planFileEdit, PATCH_FIELDS } = require("../../services/jobFileEdit");
 const { ALLOWED_TYPES, ALLOWED_IMAGE_TYPES } = require("../../config/upload");
+const { userName } = require("../../services/mentions");
 const crypto = require("crypto");
 
 /** ชนิดเอกสารของนัดเซล (salesDocFiles.docType) */
@@ -156,7 +157,8 @@ module.exports = (router) => {
         fileUrl: result.secure_url,
         fileType: fileType,
         uploadedAt: new Date(),
-        uploadedBy: [req.user?.fname, req.user?.lname].filter(Boolean).join(" "),
+        uploadedBy: userName(req.user),
+        uploadedById: String(req.userId),
         atStatus: eventForLock.status || "", // อัปตอนงานอยู่สถานะไหน (หน้าจอแสดงคู่กับวันเวลา)
         ...(isSalesDoc ? { docType: salesDocType(req.body.docType), note: salesDocNote(req.body.note) } : {}),
         // ✅ (26 ต.ค. 2569) ใบเสนอราคา = ประทับฉบับปัจจุบัน (Rev.N) ของงาน
@@ -251,16 +253,16 @@ module.exports = (router) => {
         return res.status(403).json({ message: "แก้ไขไฟล์ได้เฉพาะคนที่อยู่ในงานนี้" });
       }
       const { type, fileName, toType } = req.body || {};
-      const userName = [req.user?.fname, req.user?.lname].filter(Boolean).join(" ") || req.user?.username || "ผู้ใช้";
+      const name = userName(req.user) || "ผู้ใช้";
       // ไฟล์จากแชทของงานหลายวัน → เก็บที่วันสุดท้าย ที่เดียวกับเอกสารก่อนปิดงาน
       const target = type === "sitePhoto" && event.jobGroupId
         ? await CalendarEvent.findOne({ jobGroupId: event.jobGroupId, unscheduled: { $ne: true } }).sort({ start: -1 }).select("-activityLog -comments").lean() : null;
-      const plan = planFileEdit(event, { type, fileId: req.params.fileId, fileName, toType }, { admin, by: userName, target });
+      const plan = planFileEdit(event, { type, fileId: req.params.fileId, fileName, toType }, { admin, by: name, byId: String(req.userId), target });
       if (plan.error) return res.status(plan.status).json({ message: plan.error });
       const savedId = plan.filter._id;
       const { $push = {}, ...update } = plan.update;
       const saved = await CalendarEvent.findOneAndUpdate(plan.filter, {
-        ...update, $push: { ...$push, activityLog: { ...plan.log, userId: String(req.userId), userName, timestamp: new Date() } },
+        ...update, $push: { ...$push, activityLog: { ...plan.log, userId: String(req.userId), userName: name, timestamp: new Date() } },
       }, { new: true, projection: { _id: 1 } });
       if (!saved) return res.status(409).json({ message: "ไฟล์นี้เพิ่งถูกลบหรือย้ายไปแล้ว กรุณาเปิดงานใหม่อีกครั้ง" });
 

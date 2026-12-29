@@ -453,6 +453,7 @@ const eventSchema = new mongoose.Schema(
         uploadedAt: { type: Date, default: Date.now },
         // ✅ (27 ธ.ค. 2569 ผู้ใช้: "ให้มีบอกด้วยว่ารูปหรือไฟล์อัพมาตอนไหน … จากขั้นตอนหรือสถานะไหน") ผู้แนบ + สถานะงานตอนที่แนบ (ทุกชนิดไฟล์)
         uploadedBy: String,
+        uploadedById: String,
         atStatus: String,
         // ✅ (26 ต.ค. 2569) ฉบับของใบเสนอราคา (0 = ฉบับแรก) · supersededAt = ถูกแทนด้วยฉบับแก้ไขแล้ว (ล็อก ลบไม่ได้ เก็บเป็นประวัติ)
         revision: Number,
@@ -477,6 +478,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
       },
     ],
     // ✅ (25 ต.ค. 2569) ป้ายสถานะ "สรุป Service Report ด้วย AI" — ตัวข้อมูลสรุปอยู่ใน ServiceReportSummary (แยกคอลเลกชัน ไม่ให้ /event-op หนัก)
@@ -492,6 +494,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
         atStatus: String,
       },
     ],
@@ -502,6 +505,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
         atStatus: String,
       },
     ],
@@ -512,6 +516,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
         atStatus: String,
       },
     ],
@@ -526,6 +531,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
         atStatus: String,
         // ✅ (10 ต.ค. 2569) รูปที่แนบตอนเช็คอิน = "before" · ตอนเช็คเอาต์ = "after" (ดู routes/attendance.js)
         stage: String,
@@ -548,6 +554,7 @@ const eventSchema = new mongoose.Schema(
         fileType: String,
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
         docType: { type: String, default: "other" }, // quotation | other
         note: { type: String, default: "" },
         noteUpdatedAt: Date,
@@ -672,6 +679,7 @@ const eventSchema = new mongoose.Schema(
         docType: { type: String, default: "" },
         uploadedAt: { type: Date, default: Date.now },
         uploadedBy: String,
+        uploadedById: String,
       },
     ],
     // ✅ (2 พ.ย. 2569 ผู้ใช้: "เพิ่มการใส่มูลค่างานของทุกงาน ก่อนที่ช่างจะขอปิดงานได้")

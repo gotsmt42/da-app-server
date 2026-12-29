@@ -85,13 +85,14 @@ const SYNC_MARGIN_MS = 60_000;
 const SYNC_TTL_MS = 60_000;
 const FULL_RELOAD_MS = 6 * 3600_000;
 
+const { withUploaders } = require("./fileNames"); // ไฟล์เก่าที่ชื่อผู้แนบอยู่ในประวัติงาน — เติมครั้งเดียวตอนเข้าคลัง
 const store = { byId: null, since: 0, syncedAt: 0, loadedAt: 0, dirty: true, syncing: null, reloading: null };
 const Model = () => require("../models/Events");
 
 async function fullLoad() {
   const startedAt = Date.now();
   const rows = await Model().find({}).lean();
-  store.byId = new Map(rows.map((r) => [String(r._id), r]));
+  store.byId = new Map(rows.map((r) => [String(r._id), withUploaders(r)]));
   store.since = startedAt - SYNC_MARGIN_MS;
   store.syncedAt = startedAt;
   store.loadedAt = startedAt;
@@ -115,7 +116,7 @@ function ensureFresh() {
   const startedAt = now;
   store.syncing = Model().find({ updatedAt: { $gte: new Date(store.since) } }).lean()
     .then((rows) => {
-      rows.forEach((r) => store.byId.set(String(r._id), r));
+      rows.forEach((r) => store.byId.set(String(r._id), withUploaders(r)));
       store.since = startedAt - SYNC_MARGIN_MS;
       store.syncedAt = startedAt;
     })
@@ -149,7 +150,7 @@ async function findEvents(query, { select, sort } = {}) {
   const [ids] = await Promise.all([q.lean(), ensureFresh()]);
   const missing = ids.map((r) => String(r._id)).filter((id) => !store.byId.has(id));
   if (missing.length) {
-    (await Model().find({ _id: { $in: missing } }).lean()).forEach((r) => store.byId.set(String(r._id), r));
+    (await Model().find({ _id: { $in: missing } }).lean()).forEach((r) => store.byId.set(String(r._id), withUploaders(r)));
   }
   return ids.map((r) => store.byId.get(String(r._id))).filter(Boolean).map((d) => project(d, select));
 }

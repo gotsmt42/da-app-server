@@ -35,6 +35,7 @@ const chatNotify = require("../services/chatNotify");
 const { effectiveResponsibleOrClauses, isMyResponsibility } = require("./calendarEvent/shared");
 const { nameClause, memberNameClause } = require("../utils/personMatch");
 const R = require("../services/chatRooms");
+const { withUploaders } = require("../services/fileNames");
 
 const router = express.Router();
 const MAX_ROOMS = 120;
@@ -132,10 +133,10 @@ router.get("/people/:uid/jobs", verifyToken, async (req, res) => {
 /** งานทุกวันของห้อง · คืน null เมื่อตอบกลับไปแล้ว */
 async function openRoom(req, res) {
   const { id } = req.params;
-  const event = mongoose.isValidObjectId(id) ? await CalendarEvent.findById(id).lean() : null;
+  const event = mongoose.isValidObjectId(id) ? withUploaders(await CalendarEvent.findById(id).lean()) : null;
   if (!event || event.department === "sales" || event.unscheduled) { fail(res, 404, "ไม่พบห้องแชทของงานนี้"); return null; }
   const sessions = event.jobGroupId
-    ? (await CalendarEvent.find({ jobGroupId: event.jobGroupId, unscheduled: { $ne: true } }).sort({ start: 1 }).lean())
+    ? (await CalendarEvent.find({ jobGroupId: event.jobGroupId, unscheduled: { $ne: true } }).sort({ start: 1 }).lean()).map(withUploaders)
     : [event];
   const guests = await chatNotify.guestsOf(sessions);
   const guest = !sessions.some((e) => canSee(req.user, req.userId, e)); // เห็นห้องเพราะถูกเพิ่มเข้ามาเท่านั้น

@@ -82,6 +82,23 @@ const cases = {
     assert.equal(R.pinOf([ev({ chatPin: { id: "1", at: at(0) } }), ev({ chatPin: { id: "2", at: at(1) } }), ev({})]).id, "2");
     assert.equal(R.pinOf([ev({})]), null);
   },
+  "ไฟล์เก่าไม่มีชื่อผู้แนบ: หยิบจากประวัติงานเมื่อชื่อไฟล์และเวลาตรงกัน ไม่ตรง = ไม่เดา": () => {
+    const { withUploaders } = require("../src/services/fileNames");
+    const T = (m) => new Date(Date.UTC(2026, 11, 24, 2, m));
+    const file = (fileName, m, o = {}) => ({ fileName, uploadedAt: T(m), ...o });
+    const log = (detail, m, userName = "ภูริต", o = {}) => ({ action: "file_uploaded", detail, userName, timestamp: T(m), ...o });
+    const who = (f, ...logs) => withUploaders({ completionFiles: [f], activityLog: logs }).completionFiles[0].uploadedBy;
+    assert.equal(who(file("ใบส่งมอบ.webp", 0), log("ใบส่งมอบงาน: ใบส่งมอบ.jpg", 1)), "ภูริต"); // รูปถูกแปลงนามสกุลตอนอัป
+    assert.equal(who(file("b (1).pdf", 0), log("ใบส่งมอบงาน: 2 ไฟล์ (a.jpg, b (1).pdf)", 3)), "ภูริต");
+    assert.equal(who(file("b.pdf", 0), log("ใบส่งมอบงาน: b (1).pdf", 1)), undefined);
+    assert.equal(who(file("b.pdf", 0), log("ใบส่งมอบงาน: b.pdf", 40)), undefined);
+    assert.equal(who(file("b.pdf", 0), log("ใบส่งมอบงาน: b.pdf", 1, "ผู้ใช้งาน")), undefined);
+    assert.equal(who(file("b.pdf", 0), log("ใบส่งมอบงาน: b.pdf", 9, "ก"), log("ใบส่งมอบงาน: b.pdf", 1, "ข")), "ข");
+    assert.equal(who(file("b.pdf", 0, { uploadedBy: "ค" }), log("ใบส่งมอบงาน: b.pdf", 1)), "ค");
+    const plain = { completionFiles: [file("b.pdf", 0)], activityLog: [] };
+    assert.equal(withUploaders(plain), plain);
+    assert.equal(withUploaders(null), null);
+  },
   "ปิดแจ้งเตือนห้อง: เงียบ ยกเว้นถูก @ · เลขบนไอคอนนับเฉพาะที่ถูก @": () => {
     const s = [ev({ site: "Avenue", comments: [say("u2", 0, "@me มาหน่อย", { mentions: [{ userId: "me" }] }), say("u3", 1, "ทั่วไป")] })];
     assert.match(R.noticeOf(s, "me", { muted: true }).body, /^u2 กล่าวถึงคุณ: @me มาหน่อย/);
