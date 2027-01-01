@@ -29,6 +29,31 @@ const MAX_PER_USER = 8;
 const clients = new Set();
 let heartbeat = null;
 
+/** ใครเปิดแอปอยู่ = มีการเชื่อมต่ออย่างน้อย 1 ช่อง (หลายแท็บ/หลายเครื่องนับเป็นคนเดียว) */
+const AWAY_MS = 15_000; // หลุดแล้วต่อใหม่ภายในนี้ = ยังออนไลน์อยู่ ไม่กะพริบ
+const leaving = new Map(); // คน → ตัวจับเวลา
+const lastSeen = new Map(); // คน → ออกไปเมื่อไร (เริ่มนับใหม่เมื่อเซิร์ฟเวอร์เริ่มใหม่ ผู้เรียกใช้ LoginSession แทนได้)
+const connected = (uid) => [...clients].some((c) => c.userId === uid);
+const isOnline = (uid) => connected(String(uid)) || leaving.has(String(uid));
+const seenAt = (uid) => lastSeen.get(String(uid)) || null;
+function came(uid) {
+  const t = leaving.get(uid);
+  clearTimeout(t);
+  leaving.delete(uid);
+  if (!t) publish({ topic: "presence", id: uid, action: "on" });
+}
+function left(uid) {
+  if (!uid || connected(uid) || leaving.has(uid)) return;
+  const t = setTimeout(() => {
+    leaving.delete(uid);
+    if (connected(uid)) return;
+    lastSeen.set(uid, new Date());
+    publish({ topic: "presence", id: uid, action: "off" });
+  }, AWAY_MS);
+  t.unref?.();
+  leaving.set(uid, t);
+}
+
 const drop = (client) => {
   if (!clients.has(client)) return;
   clients.delete(client);
@@ -38,6 +63,7 @@ const drop = (client) => {
   } catch {
     /* ปิดไปแล้ว */
   }
+  left(client.userId);
 };
 
 const write = (client, chunk) => {
@@ -81,7 +107,9 @@ function attach(req, res) {
   req.socket?.setKeepAlive?.(true);
 
   const client = { res, userId };
+  const first = !connected(userId);
   clients.add(client);
+  if (first) came(userId);
   client.lifetime = setTimeout(() => drop(client), MAX_LIFETIME_MS);
   client.lifetime.unref?.();
   req.on("close", () => drop(client));
@@ -149,7 +177,7 @@ const TOPICS_BY_BASE = {
 
 /** คำสั่งที่ไม่ได้เปลี่ยนข้อมูลที่ใครเห็น — ไม่ต้องปลุกทุกหน้าจอให้ดึงใหม่ */
 const NOT_A_CHANGE = [
-  /^\/chat\/(pin|rooms\/[^/]+\/(read|mute))$/, // อ่านแล้ว = เรื่องของคนเดียว (routes/chat.js ประกาศให้เครื่องอื่นของคนนั้นเอง)
+  /^\/chat\/(pin|rooms\/[^/]+\/(read|mute|typing))$/, // อ่านแล้ว = เรื่องของคนเดียว (routes/chat.js ประกาศให้เครื่องอื่นของคนนั้นเอง)
   /^\/auth\/(login|validate-password)(\/|$)/,
   /^\/files\/files\/download-zip/,
   /^\/events\/[^/]+\/billing\/scan/,
@@ -183,11 +211,13 @@ function publishMutations(req, res, next) {
     const ref = base === "chat" ? third : second;
     const id = OBJECT_ID.test(ref) ? ref : "";
     const by = String(req.userId || "");
-    topics.forEach((topic) => publish({ topic, id, action: req.method.toLowerCase(), origin, by }));
+    // 🔒 แชท: เฉพาะคนที่เปิดห้องนั้นได้ (routes/chat.js openRoom) — คนนอกห้องไม่รู้แม้แต่ว่ามีข้อความ
+    const userIds = base === "chat" ? res.locals.chatTo || [by] : null;
+    topics.forEach((topic) => publish({ topic, id, action: req.method.toLowerCase(), origin, by, userIds }));
   });
   next();
 }
 
 const stats = () => ({ connections: clients.size, users: new Set([...clients].map((c) => c.userId)).size });
 
-module.exports = { attach, publish, publishMutations, stats, TOPICS_BY_BASE };
+module.exports = { attach, publish, isOnline, seenAt, publishMutations, stats, TOPICS_BY_BASE };

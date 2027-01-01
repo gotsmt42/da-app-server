@@ -8,16 +8,18 @@
  */
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
-const CalendarEvent = require("../models/Events");
 const ChatRead = require("../models/ChatRead");
 const ChatMember = require("../models/ChatMember");
 const User = require("../models/User");
 const { can, rankFilter, SUPERVISOR_ROLES } = require("../config/roles");
 const { findEvents } = require("./eventOpCache");
+const { staff } = require("./people");
+const store = require("./chatStore");
 const { makeUserResolver } = require("../utils/personMatch");
 const R = require("./chatRooms");
 
 const HOLD_MS = 2000;
+const RECENT = 200; // ข้อความล่าสุดที่ใช้ทำแจ้งเตือนและนับที่ยังไม่อ่าน
 const QUICK_TTL = "12h";
 const waiting = new Map(); // ห้อง → { from, eventId, supervisors }
 
@@ -33,9 +35,11 @@ const joinedAt = (joined, sessions) => { const at = R.roomIdsOf(sessions).map((k
 /** นับข้อความใหม่ตั้งแต่เมื่อไร — คนที่ถูกเพิ่มทีหลัง ข้อความเก่ายังอ่านได้แต่ไม่ขึ้นเป็นเลขค้าง */
 const sinceIn = (user, uid, sessions, at) => (at && !sessions.some((e) => canSee(user, uid, e)) ? Math.max(sinceOf(user), at) : sinceOf(user));
 async function membersIn(sessions, guests) {
-  const [users, added] = await Promise.all([User.find({}).select("-password").lean(), guests || guestsOf(sessions)]);
+  const [users, added] = await Promise.all([staff(), guests || guestsOf(sessions)]);
   return R.membersOf(sessions, makeUserResolver(users), [...added.values()], (u) => sessions.some((e) => canSee(u, String(u._id), e)));
 }
+/** ทุกคนที่เปิดห้องนี้ได้ (มีชื่อในงาน · เห็นทุกงาน · ถูกเพิ่มเข้าแชท) — ผู้รับสัญญาณเรียลไทม์ของห้อง */
+const audienceOf = async (sessions, guests) => (await staff()).filter((u) => guests.has(String(u._id)) || sessions.some((e) => canSee(u, String(u._id), e))).map((u) => String(u._id));
 
 /** ข้อความแชทที่ยังไม่อ่านของแต่ละคน → Map(userId → จำนวน) สำหรับตัวเลขบนไอคอนแอป */
 async function unreadTotals(userIds) {
@@ -87,9 +91,9 @@ async function flush(key) {
   const job = waiting.get(key);
   waiting.delete(key);
   if (!job) return;
-  const event = await CalendarEvent.findById(job.eventId).lean();
-  if (!event) return;
-  const sessions = event.jobGroupId ? await CalendarEvent.find({ jobGroupId: event.jobGroupId, unscheduled: { $ne: true } }).sort({ start: 1 }).lean() : [event];
+  const head = await store.headOf(job.eventId);
+  const sessions = head ? await store.sessionsOf(head, { tail: RECENT }) : [];
+  if (!sessions.length) return;
   const named = sessions.flatMap((e) => (e.comments || []).filter((c) => new Date(c.timestamp).getTime() >= job.from).flatMap((c) => (c.mentions || []).map((m) => m.userId)));
   const bosses = job.supervisors ? (await User.find(rankFilter(SUPERVISOR_ROLES)).select("_id").lean()).map((u) => String(u._id)) : [];
   const guests = await guestsOf(sessions);
@@ -129,4 +133,4 @@ function queue({ room, eventId, at, supervisors }) {
   setTimeout(() => flush(room).catch((err) => console.error("❌ แจ้งเตือนแชทไม่สำเร็จ:", err.message)), HOLD_MS);
 }
 
-module.exports = { queue, welcome, guestsOf, joinedBy, joinedAt, sinceIn, unreadTotals, quickToken, quickUser, canSee, sinceOf, membersIn };
+module.exports = { queue, welcome, guestsOf, joinedBy, joinedAt, sinceIn, unreadTotals, quickToken, quickUser, canSee, sinceOf, membersIn, audienceOf };

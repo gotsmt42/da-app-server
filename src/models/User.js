@@ -47,5 +47,10 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
 };
 
 
+// 👥 รายชื่อที่แชทจำไว้ (services/people.js) ต้องใหม่ทันทีเมื่อเพิ่มคน/เปลี่ยนสิทธิ์/ลบบัญชี
+const refresh = () => require("../services/people").bump();
+userSchema.post(["save", "insertMany", "updateOne", "updateMany", "findOneAndUpdate", "deleteOne", "deleteMany", "findOneAndDelete"], refresh);
+userSchema.post("deleteOne", { document: true, query: false }, refresh);
+
 const User = mongoose.model("User", userSchema);
 module.exports = User;

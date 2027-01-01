@@ -16,5 +16,6 @@ const chatReadSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 chatReadSchema.index({ userId: 1, room: 1 }, { unique: true });
+chatReadSchema.index({ room: 1 }); // ใครอ่านห้องนี้ถึงไหนแล้ว — ถามทุกครั้งที่เปิดห้อง
 
 module.exports = mongoose.model("ChatRead", chatReadSchema);

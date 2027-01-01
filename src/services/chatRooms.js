@@ -118,13 +118,17 @@ function noticeOf(sessions, uid, { readAt, since, from = 0, muted = false } = {}
   };
 }
 
-/** เรื่องล่าสุดของห้อง — ข้อความ หรือขั้นตอนงานที่เพิ่งทำ */
+/**
+ * เรื่องล่าสุดของห้อง — มีคนคุยแล้ว = ข้อความล่าสุดเสมอ · ยังไม่มีใครคุย = ขั้นตอนงานที่เพิ่งทำ
+ * 🐛 (1 ม.ค. 2570 ผู้ใช้: "แชทที่มาล่าสุดไม่ขึ้นมาแสดงบน") เดิมบันทึกเข้างาน/งานที่เพิ่งลงนับปนกับข้อความ ห้องที่ไม่มีใครคุยจึงแซงแชทจริง
+ */
 function lastOf(sessions) {
   let best = null;
+  const talk = hasTalk(sessions);
   const take = (x) => { if (x.at && (!best || x.at >= best.at)) best = x; };
   sessions.forEach((e) => {
     (e.comments || []).forEach((c) => take({ at: ms(c.timestamp), kind: "msg", by: c.userName || "", userId: String(c.userId || ""), text: String(c.message || "").slice(0, 120), files: (c.files || []).length }));
-    (e.activityLog || []).filter((l) => STEP_LOGS.includes(l.action)).forEach((l) => take({ at: ms(l.timestamp), kind: "step", by: l.userName || "", action: l.action }));
+    if (!talk) (e.activityLog || []).filter((l) => STEP_LOGS.includes(l.action)).forEach((l) => take({ at: ms(l.timestamp), kind: "step", by: l.userName || "", action: l.action }));
   });
   return best;
 }
@@ -132,22 +136,41 @@ function lastOf(sessions) {
 /** งานที่ควรมีห้องในรายการแม้ยังไม่มีใครพิมพ์: ยังไม่ปิด และเข้างานในช่วง 14 วันก่อน – 7 วันข้างหน้า */
 const isActive = (sessions, now = Date.now()) => sessions.some((e) => e.status !== CLOSED && !e.cancelledAt && e.start
   && thDay(e.start) <= thDay(now) + 7 && lastDayOf(e) >= thDay(now) - 14);
+const isOpen = (sessions) => sessions.some((e) => e.status !== CLOSED && !e.cancelledAt);
+/** แถวของโครงการที่ยังไม่มีใครคุย — เฉพาะช่องที่รายการใช้ ค่าว่างไม่ส่ง */
+const BRIEF = ["key", "eventId", "site", "title", "system", "time", "visitCount", "contractStart", "contractEnd", "contractYears", "intervalMonths", "start", "status", "cancelled", "closeRequested", "muted", "siteJobs"];
+const briefRow = (r) => Object.fromEntries(BRIEF.filter((k) => r[k]).map((k) => [k, r[k]]));
+/** โครงการที่ไม่มีห้องไหนอยู่ในรายการเลย โครงการละงาน (1 ม.ค. 2570 ผู้ใช้: "ทำไมงานแสดงน้อยจัง" · "ให้แสดงหมด")
+ *  ตัวแทน = งานที่ยังไม่ปิดก่อน แล้วที่ใกล้วันนี้ที่สุด · เรียงแบบเดียวกัน @param all, shown [[key, sessions]] */
+function missingProjects(all, shown, now = Date.now()) {
+  const nameOf = ([key, s]) => projectOf(s[0]) || key;
+  const away = ([, s]) => Math.min(...s.map((e) => Math.abs(ms(e.start) - now)));
+  const order = (a, b) => isOpen(b[1]) - isOpen(a[1]) || away(a) - away(b);
+  const have = new Set(shown.map(nameOf));
+  const best = new Map();
+  all.filter((x) => !have.has(nameOf(x))).sort(order).forEach((x) => { if (!best.has(nameOf(x))) best.set(nameOf(x), x); });
+  return [...best.values()];
+}
 const hasTalk = (sessions) => sessions.some((e) => (e.comments || []).length);
 
 function rowOf(key, sessions, { uid, readAt, since, muted = false, pinned = false, now = Date.now() } = {}) {
   const e = currentSession(sessions, now);
   const last = lastOf(sessions);
+  const talked = hasTalk(sessions);
   return {
     key, eventId: String(e._id), site: e.site || e.company || "", title: e.title || "", system: e.system || "", jobNo: e.jobNo || "",
     time: e.time || "", visitCount: e.visitCount, contractStart: e.contractStart, contractEnd: e.contractEnd, contractYears: e.contractYears, intervalMonths: e.intervalMonths, // ป้าย "ครั้งที่" เหมือนหน้าอื่น
     start: e.start, end: e.end, allDay: e.allDay, days: sessions.length, today: sessions.some((s) => s.status !== CLOSED && !s.cancelledAt && coversToday(s, now)),
     status: e.status || "", cancelled: Boolean(e.cancelledAt), closeRequested: Boolean(e.closeRequested), approvalStatus: e.approvalStatus || "approved",
     last: last && { ...last, at: new Date(last.at) },
-    sortAt: last?.at || ms(e.createdAt) || 0,
-    unread: unreadOf(sessions, uid, readAt, since), muted, pinned, talked: hasTalk(sessions),
-    at: new Date(last?.at || ms(e.createdAt) || 0), // เวลาที่ใช้เรียงและแสดง: เรื่องล่าสุด หรือวันลงงานถ้ายังไม่มีอะไร
+    sortAt: talked ? last?.at || 0 : 0, near: Math.abs(ms(e.start) - ms(now)),
+    unread: unreadOf(sessions, uid, readAt, since), muted, pinned, talked,
+    at: talked && last ? new Date(last.at) : null, // เวลาของข้อความล่าสุด · ยังไม่มีใครคุย = ไม่มีเวลา
   };
 }
+
+/** ข้อความล่าสุดอยู่บน · ห้องที่ยังไม่มีใครคุยต่อท้าย งานใกล้วันนี้ก่อน */
+const byTalk = (a, b) => b.sortAt - a.sortAt || a.near - b.near;
 
 const TALKED = "ร่วมคุย";
 const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
@@ -158,6 +181,13 @@ function matches(sessions, q) {
   const words = norm(q).split(" ").filter(Boolean);
   const text = norm(sessions.map((e) => [e.site, e.company, e.title, e.system, e.jobNo, e.docNo, e.contractNo, e.team, e.responsiblePerson, ...(e.teamMembers || []).map((m) => m?.name)].join(" ")).join(" "));
   return words.every((w) => text.includes(w));
+}
+
+/** ข้อความช่วงที่มีคำค้น ให้เห็นคำนั้นในแถวเดียว */
+function around(message, q) {
+  const t = String(message || "").replace(/\s+/g, " ").trim();
+  const i = t.toLowerCase().indexOf(norm(q));
+  return (i > 24 ? `…${t.slice(i - 12)}` : t).slice(0, 120);
 }
 
 /** ชื่อที่ใช้หาคนที่ถูกเพิ่มเข้าห้อง — งานวันเดียวที่ภายหลังเพิ่มวัน ยังเจอคนที่เพิ่มไว้ก่อน */
@@ -198,7 +228,7 @@ function membersOf(sessions, resolve, guests = [], stays = () => true) {
   sessions.forEach((e) => (e.teamMembers || []).forEach((m) => add(m?.userId, m?.name, "ลูกทีม")));
   sessions.forEach((e) => add(e.userId, "", "ผู้ลงงาน"));
   guests.forEach((g) => { if (resolve(g.userId, "")) add(g.userId, "", "เพิ่มเข้าแชท", { guest: true, addedBy: g.byName || "", addedAt: g.at }); });
-  sessions.forEach((e) => (e.comments || []).forEach((c) => add(c.userId, c.userName, TALKED)));
+  sessions.forEach((e) => (e.talkers || e.comments || []).forEach((c) => add(c.userId, c.userName, TALKED)));
   return [...out.values()];
 }
 
@@ -213,4 +243,4 @@ function mergeComments(had, incoming, uid) {
   return [...had, ...fresh.map((c) => ({ ...c, userId: String(uid), files: undefined }))];
 }
 
-module.exports = { CLOSED, thDay, lastDayOf, CHAT_SINCE, STEP_LOGS, roomKeyOf, groupRooms, coversToday, currentSession, unreadOf, countOf, isMuted, muteUntil, noticeOf, quoteOf, replyOf, pinOf, lastOf, isActive, projectOf, hasTalk, rowOf, matches, roomIdsOf, guestView, membersOf, mergeComments };
+module.exports = { CLOSED, thDay, lastDayOf, CHAT_SINCE, STEP_LOGS, roomKeyOf, groupRooms, coversToday, currentSession, unreadOf, countOf, isMuted, muteUntil, noticeOf, quoteOf, replyOf, pinOf, lastOf, isActive, missingProjects, briefRow, projectOf, hasTalk, rowOf, byTalk, matches, around, roomIdsOf, guestView, membersOf, mergeComments };

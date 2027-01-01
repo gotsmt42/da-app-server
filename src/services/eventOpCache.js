@@ -78,12 +78,14 @@ function cached(key, load) {
  * - แต่ละคำขอยังถามฐานข้อมูลด้วย "ตัวกรองจริง" เสมอ แต่ขอแค่ _id (ราว 20KB) → สิทธิ์การมองเห็น/ลำดับ
  *   ตรงกับ MongoDB ทุกประการ ไม่ต้องเขียนตัวกรองซ้ำในโค้ด แล้วค่อยหยิบเนื้องานจากคลัง
  * - โหลดใหม่ทั้งชุดเบื้องหลังทุก FULL_RELOAD_MS (ไม่บล็อกผู้ใช้) — ล้างใบที่ถูกลบ/กันข้อมูลคลาดเคลื่อน
+ * - ข้อความแชทเก็บเฉพาะ RECENT ข้อความล่าสุดต่องาน (พอสำหรับข้อความล่าสุดและเลขที่ยังไม่อ่าน) — ประวัติแชทไม่กองอยู่ในหน่วยความจำ
  * ⚠️ เผื่อเวลาย้อนหลัง SYNC_MARGIN_MS กันงานที่กำลังบันทึกอยู่พอดีตอนซิงก์
  * ⚠️ อยู่ในหน่วยความจำของโปรเซสเดียว — ถ้ารันหลายเครื่องต้องย้ายไปใช้ change stream/Redis
  */
 const SYNC_MARGIN_MS = 60_000;
 const SYNC_TTL_MS = 60_000;
 const FULL_RELOAD_MS = 6 * 3600_000;
+const RECENT = { comments: { $slice: -200 } };
 
 const { withUploaders } = require("./fileNames"); // ไฟล์เก่าที่ชื่อผู้แนบอยู่ในประวัติงาน — เติมครั้งเดียวตอนเข้าคลัง
 const store = { byId: null, since: 0, syncedAt: 0, loadedAt: 0, dirty: true, syncing: null, reloading: null };
@@ -91,11 +93,12 @@ const Model = () => require("../models/Events");
 
 async function fullLoad() {
   const startedAt = Date.now();
-  const rows = await Model().find({}).lean();
+  const rows = await Model().find({}, RECENT).lean();
   store.byId = new Map(rows.map((r) => [String(r._id), withUploaders(r)]));
   store.since = startedAt - SYNC_MARGIN_MS;
   store.syncedAt = startedAt;
   store.loadedAt = startedAt;
+  store.dirty = true; // งานที่แก้ระหว่างโหลดทั้งชุด อาจได้ของเก่ามาทับ → ซิงก์ส่วนต่างอีกรอบเสมอ
   console.log(`📦 โหลดคลังงาน ${rows.length} ใบ ใช้ ${Date.now() - startedAt}ms`);
 }
 
@@ -111,10 +114,12 @@ function ensureFresh() {
     store.reloading = fullLoad().catch((e) => console.error("⚠️ โหลดคลังงานใหม่ไม่สำเร็จ:", e.message)).finally(() => { store.reloading = null; });
   }
   if (!store.dirty && now - store.syncedAt < SYNC_TTL_MS) return Promise.resolve();
-  if (store.syncing) return store.syncing;
+  // 🐛 (1 ม.ค. 2570) มีการแก้หลังรอบที่กำลังซิงก์เริ่มไปแล้ว = รอบนั้นอาจไม่เห็น ต้องซิงก์ต่ออีกรอบ
+  //    เดิมใช้ผลรอบนั้นเลย ข้อความแชทที่เข้ามาติดๆ กันจึงไม่ขึ้นในรายการ
+  if (store.syncing) return store.dirty ? store.syncing.catch(() => {}).then(ensureFresh) : store.syncing;
   store.dirty = false;
   const startedAt = now;
-  store.syncing = Model().find({ updatedAt: { $gte: new Date(store.since) } }).lean()
+  store.syncing = Model().find({ updatedAt: { $gte: new Date(store.since) } }, RECENT).lean()
     .then((rows) => {
       rows.forEach((r) => store.byId.set(String(r._id), withUploaders(r)));
       store.since = startedAt - SYNC_MARGIN_MS;
@@ -150,7 +155,7 @@ async function findEvents(query, { select, sort } = {}) {
   const [ids] = await Promise.all([q.lean(), ensureFresh()]);
   const missing = ids.map((r) => String(r._id)).filter((id) => !store.byId.has(id));
   if (missing.length) {
-    (await Model().find({ _id: { $in: missing } }).lean()).forEach((r) => store.byId.set(String(r._id), withUploaders(r)));
+    (await Model().find({ _id: { $in: missing } }, RECENT).lean()).forEach((r) => store.byId.set(String(r._id), withUploaders(r)));
   }
   return ids.map((r) => store.byId.get(String(r._id))).filter(Boolean).map((d) => project(d, select));
 }

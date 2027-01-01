@@ -17,6 +17,7 @@ const {
 const { planFileEdit, PATCH_FIELDS } = require("../../services/jobFileEdit");
 const { ALLOWED_TYPES, ALLOWED_IMAGE_TYPES } = require("../../config/upload");
 const { userName } = require("../../services/mentions");
+const chatNotify = require("../../services/chatNotify");
 const crypto = require("crypto");
 
 /** ชนิดเอกสารของนัดเซล (salesDocFiles.docType) */
@@ -34,8 +35,30 @@ function salesDocDenied(event, req) {
   return "คุณไม่มีสิทธิ์แนบเอกสารในนัดหมายนี้";
 }
 
+/** 🔒 (1 ม.ค. 2570) รูปหน้างาน/ไฟล์ในแชท: คนในงาน · คนที่เห็นทุกงาน · คนที่ถูกเพิ่มเข้าแชท — เดิมใครล็อกอินก็แนบเข้างานไหนก็ได้ถ้ารู้รหัสงาน */
+async function photoDenied(event, req) {
+  const inJob = (e) => chatNotify.canSee(req.user, req.userId, e);
+  if (can(req.user, "editAnyJob") || inJob(event)) return false;
+  // งานหลายวัน: มีชื่อวันไหนก็อยู่ในแชทเดียวกัน แนบเข้าวันที่ห้องพูดถึงอยู่ได้
+  const days = event.jobGroupId ? await CalendarEvent.find({ jobGroupId: event.jobGroupId }).select("-comments -activityLog").lean() : [event];
+  return !days.some(inJob) && !(await chatNotify.guestsOf(days)).has(String(req.userId));
+}
+
+/**
+ * ไฟล์เดียวกันของงานเดียวกันเข้ามาพร้อมกัน (เปิดสองแท็บ · รีเฟรชระหว่างอัป) = ทำทีละคำขอ
+ * คำขอหลังจึงเห็นไฟล์ที่คำขอแรกเพิ่งบันทึก แล้วใช้ใบนั้น ไม่ได้รูปซ้ำในงาน · คืนฟังก์ชันปล่อยคิว
+ */
+const uploading = new Map();
+async function takeTurn(key) {
+  while (uploading.has(key)) await uploading.get(key);
+  let done;
+  uploading.set(key, new Promise((r) => { done = r; }));
+  return () => { uploading.delete(key); done(); };
+}
+
 module.exports = (router) => {
   router.put("/upload/:id", verifyToken, upload.single("file"), async (req, res) => {
+    let release = () => {};
     try {
       const capitalize = (str = "") => str.charAt(0).toUpperCase() + str.slice(1);
 
@@ -58,6 +81,7 @@ module.exports = (router) => {
       if (eventForLock.status === "ดำเนินการเสร็จสิ้น" && !isAdminOrManager && type !== "quotation" && type !== "quotationResult") {
         return res.status(403).send("งานนี้ปิดแล้ว ไม่สามารถแก้ไขไฟล์ได้");
       }
+      if (type === "sitePhoto" && await photoDenied(eventForLock, req)) return res.status(403).json({ message: "คุณไม่ได้อยู่ในงานนี้ จึงแนบรูปไม่ได้" });
       const isSalesDoc = type === "salesDoc";
       if (isSalesDoc) {
         const denied = salesDocDenied(eventForLock, req);
@@ -91,7 +115,9 @@ module.exports = (router) => {
       const contentHash = crypto.createHash("sha256").update(file.buffer).digest("hex");
       const dedupeField = type === "sitePhoto" || type === "intake" ? "sitePhotoFiles" : null;
       if (dedupeField && String(req.body.allowDuplicate || "") !== "1") {
-        const dup = (eventForLock[dedupeField] || []).find((f) => f.contentHash && f.contentHash === contentHash);
+        release = await takeTurn(`${eventId}:${contentHash}`);
+        const now = await CalendarEvent.findById(eventId).select(dedupeField).lean();
+        const dup = (now?.[dedupeField] || []).find((f) => f.contentHash && f.contentHash === contentHash);
         if (dup) {
           return res.status(200).json({
             fileId: dup._id, fileName: dup.fileName, fileUrl: dup.fileUrl, fileType: dup.fileType,
@@ -207,7 +233,7 @@ module.exports = (router) => {
     } catch (err) {
       console.error("Upload error:", err);
       res.status(500).json({ message: "อัปโหลดขึ้นที่เก็บไฟล์ไม่สำเร็จ ลองใหม่อีกครั้ง" });
-    }
+    } finally { release(); }
   });
 
   /**

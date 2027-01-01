@@ -34,17 +34,53 @@ const cases = {
     assert.equal(R.unreadOf(s, "me", at(0)), 0);
     assert.equal(R.unreadOf(s, "me", null, at(1).getTime()), 0);
   },
-  "เรื่องล่าสุด = ข้อความหรือขั้นตอนงาน · การแก้ไขเล็กน้อยไม่ขึ้น": () => {
+  "เรื่องล่าสุด = ข้อความ · ยังไม่มีใครคุย = ขั้นตอนงาน · การแก้ไขเล็กน้อยไม่ขึ้น": () => {
     const log = [{ action: "check_in", userName: "สันติ", timestamp: at(0, 1) }, { action: "note_saved", timestamp: at(0, 2) }];
-    assert.equal(R.lastOf([ev({ comments: [say("u2", 0, "ถึงแล้ว")], activityLog: log })]).action, "check_in");
+    assert.equal(R.lastOf([ev({ comments: [say("u2", 0, "ถึงแล้ว")], activityLog: log })]).text, "ถึงแล้ว");
+    assert.equal(R.lastOf([ev({ activityLog: log })]).action, "check_in");
     assert.equal(R.lastOf([ev({ comments: [say("u2", 1, "", { files: [{}, {}] })], activityLog: log })]).files, 2);
     assert.equal(R.lastOf([ev({})]), null);
+  },
+  "เรียงห้อง: ข้อความล่าสุดก่อน · บันทึกเข้างาน/งานเพิ่งลงไม่แซง · ยังไม่คุย = งานใกล้วันนี้ก่อน": () => {
+    const log = [{ action: "check_in", userName: "สันติ", timestamp: at(0, 3) }];
+    const rows = [["far", ev({ start: day(5), createdAt: at(0, 4) })], ["in", ev({ activityLog: log })], ["old", ev({ comments: [say("u2", -3, "ก")] })], ["new", ev({ comments: [say("u2", -1, "ข")], activityLog: log })]]
+      .map(([k, e]) => R.rowOf(k, [e], { uid: "me", now })).sort(R.byTalk);
+    assert.deepEqual(rows.map((r) => r.key), ["new", "old", "in", "far"]);
+    assert.deepEqual(rows.map((r) => Boolean(r.at)), [true, true, false, false]);
+  },
+  "ข้อความที่เข้ามาระหว่างโหลดคลังงาน ต้องติดมาในรายการ": async () => {
+    // คลังงานจริง ต่อกับฐานข้อมูลจำลองที่ตอบช้า
+    const file = require.resolve("../src/models/Events");
+    const was = require.cache[file];
+    let doc = { _id: "a", n: 1 };
+    let slow = null;
+    const query = (rows) => { const q = { select: () => q, sort: () => q, lean: async () => { const seen = { ...doc }; if (rows && slow) await slow; return [seen]; } }; return q; };
+    require.cache[file] = { id: file, filename: file, loaded: true, exports: { find: (f) => query(Boolean(f.updatedAt)) } };
+    try {
+      const cache = require("../src/services/eventOpCache");
+      await cache.findEvents({});
+      await cache.findEvents({});
+      let release;
+      slow = new Promise((r) => { release = r; });
+      doc = { _id: "a", n: 2 }; cache.bump();
+      const first = cache.findEvents({});
+      await new Promise((r) => { setImmediate(r); });
+      doc = { _id: "a", n: 3 }; cache.bump(); // มีข้อความเข้ามาตอนรอบแรกยังไม่เสร็จ
+      const second = cache.findEvents({});
+      release();
+      assert.equal((await second)[0].n, 3);
+      await first;
+    } finally { if (was) require.cache[file] = was; else delete require.cache[file]; }
   },
   "งานช่วงนี้มีห้องแม้ยังไม่มีใครพิมพ์ · งานปิดแล้ว/ไกลเกินไม่มี": () => {
     assert.equal(R.isActive([ev({})], now), true);
     assert.equal(R.isActive([ev({ status: "ดำเนินการเสร็จสิ้น" })], now), false);
     assert.equal(R.isActive([ev({ cancelledAt: at(0) })], now), false);
     assert.equal(R.isActive([ev({ start: day(30), end: day(31) })], now), false);
+    // โครงการที่เหลือ: โครงการละงาน ยังไม่ปิดก่อน ใกล้วันนี้ก่อน · โครงการที่มีในรายการแล้วไม่ซ้ำ
+    const shut = { status: "ดำเนินการเสร็จสิ้น" };
+    const all = [["a", [ev({ site: "A" })]], ["a2", [ev({ site: "a ", start: day(40), end: day(41) })]], ["b", [ev({ site: "B", ...shut, start: day(-20), end: day(-19) })]], ["c1", [ev({ site: "C", ...shut, start: day(-16), end: day(-15) })]], ["c2", [ev({ site: "C", start: day(60), end: day(61) })]], ["d", [ev({ site: "D", start: day(30), end: day(31) })]]];
+    assert.deepEqual(R.missingProjects(all, [all[0]], now).map(([k]) => k), ["d", "c2", "b"]);
     assert.equal(R.rowOf("a", [ev({})], { uid: "me", now }).today, true);
     assert.equal(R.rowOf("a", [ev({ start: day(-1), end: day(0) })], { uid: "me", now }).today, false);
   },
@@ -112,6 +148,23 @@ const cases = {
     assert.equal(R.isMuted({ mutedUntil: R.muteUntil("always", now) }, now), true);
     assert.equal(R.isMuted({ mutedUntil: at(-1) }, now), false);
   },
+  "เปิดห้องเฉพาะข้อความล่าสุด: งานหลายวันไม่มีช่องโหว่ตรงกลาง และรู้ว่ายังมีเก่ากว่านี้": () => {
+    const { windowOf } = require("../src/services/chatStore");
+    const day = (_id, said, ...t) => ({ _id, said, talkers: [], comments: t.map((n) => ({ _id: `${_id}${n}`, timestamp: at(n) })) });
+    const ids = (p) => p.sessions.map((e) => e.comments.map((c) => c._id).join(" "));
+    // วัน a มีทั้งหมด 9 ได้มา 3 (เก่าสุดที่ 5) → ข้อความวัน b ก่อนหน้านั้นยังไม่ขึ้น ไม่งั้นลำดับข้ามของวัน a
+    const p = windowOf([day("a", 9, 5, 7, 9), day("b", 2, 1, 8)], { cap: 3 });
+    assert.deepEqual([ids(p), p.more], [["a5 a7 a9", "b8"], true]);
+    assert.ok(!("said" in p.sessions[0]) && !("talkers" in p.sessions[0]));
+    assert.deepEqual(ids(windowOf([day("a", 3, 5, 7, 9), day("b", 2, 1, 8)], { cap: 9, keep: 2 })), ["a9", "b8"]);
+    assert.deepEqual(ids(windowOf([day("a", 3, 5, 7, 9), day("b", 2, 1, 8)], { cap: 9, keep: 1, from: at(7).getTime() })), ["a7 a9", "b8"]);
+    assert.equal(windowOf([day("a", 1, 5), day("b", 0)], { cap: 9 }).more, false);
+  },
+  "ผลค้นหาข้อความเห็นคำที่ค้นในแถวเดียว": () => {
+    assert.equal(R.around("ขอใบเสนอราคา", "ใบเสนอ"), "ขอใบเสนอราคา");
+    const long = R.around(`${"ก".repeat(200)} ใบเสนอราคา`, "ใบเสนอราคา");
+    assert.ok(long.startsWith("…") && long.includes("ใบเสนอราคา") && long.length < 60);
+  },
   "ชื่อโครงการเทียบกันได้แม้พิมพ์ต่างกัน": () => {
     assert.equal(R.projectOf({ site: " Avenue  Residence " }), R.projectOf({ company: "avenue residence" }));
     assert.equal(R.projectOf({}), "");
@@ -152,8 +205,11 @@ const cases = {
   },
 };
 
-let failed = 0;
-for (const [name, fn] of Object.entries(cases)) {
-  try { fn(); console.log(`✅ ${name}`); } catch (e) { failed += 1; console.error(`❌ ${name}\n   ${e.message}`); }
-}
-process.exit(failed ? 1 : 0);
+(async () => {
+  let failed = 0;
+  for (const [name, fn] of Object.entries(cases)) {
+    // eslint-disable-next-line no-await-in-loop -- ตรวจทีละข้อตามลำดับ
+    try { await fn(); console.log(`✅ ${name}`); } catch (e) { failed += 1; console.error(`❌ ${name}\n   ${e.message}`); }
+  }
+  process.exit(failed ? 1 : 0);
+})();

@@ -797,6 +797,7 @@ const eventSchema = new mongoose.Schema(
         files: { type: [{ _id: false, fileId: String, fileName: String, fileUrl: String, fileType: String }], default: undefined },
         cid: { type: String, default: undefined },
         replyTo: { type: new mongoose.Schema({ id: String, userId: String, by: String, text: String, fileId: String, fileName: String, fileUrl: String, fileType: String }, { _id: false }), default: undefined }, // ตอบกลับข้อความไหน · fileId = เจาะจงรูป/ไฟล์ใบนั้น
+        editedAt: { type: Date, default: undefined }, // เจ้าของแก้ข้อความ
         deletedAt: { type: Date, default: undefined }, // เจ้าของยกเลิกข้อความ — เนื้อความและไฟล์ถูกล้างแล้ว
       },
     ],
